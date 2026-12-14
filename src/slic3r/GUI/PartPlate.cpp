@@ -3038,9 +3038,24 @@ static void append_filament_setting(const ModelConfig& config, const char* key, 
 
 static void append_feature_filaments(const ModelConfig& config, int filament_count, std::vector<int>& filaments)
 {
-    for (const char* key : {"outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+    for (const char* key : {"outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id", "inner_core_filament_id",
                             "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id"})
         append_filament_setting(config, key, filament_count, filaments);
+}
+
+// The filament of an object's inner core. `print_wide` is the one set for all objects, 0 for none.
+static void append_inner_core_filament(const ModelConfig& config, const DynamicPrintConfig& print_wide_config, int print_wide, int filament_count, std::vector<int>& filaments)
+{
+    const ConfigOption* enabled = config.option("inner_core");
+    if (enabled == nullptr)
+        enabled = print_wide_config.option("inner_core");
+    if (enabled == nullptr || !enabled->getBool())
+        return;
+    const ConfigOption* opt = config.option("inner_core_filament_id");
+    const int filament = opt != nullptr && opt->getInt() > 0 ? opt->getInt() : print_wide;
+    // The slicer resets a core filament past the last slot to the default.
+    if (filament > 0 && filament <= filament_count)
+        filaments.push_back(filament);
 }
 
 static void append_volume_and_layer_range_filaments(const ModelObject& object, int filament_count, std::vector<int>& filaments)
@@ -3113,6 +3128,7 @@ std::vector<int> PartPlate::get_extruders(bool conside_custom_gcode, const Dynam
 
 		ModelObject* mo = m_model->objects[obj_idx];
 		append_volume_and_layer_range_filaments(*mo, filament_count, plate_extruders);
+		append_inner_core_filament(mo->config, glb_config, print_wide_filament(glb_config, "inner_core_filament_id", filament_count, 0), filament_count, plate_extruders);
 
 		bool obj_support = false;
 		const ConfigOption* obj_support_opt = mo->config.option("enable_support");
@@ -3286,6 +3302,7 @@ std::vector<int> PartPlate::get_extruders_under_cli(bool conside_custom_gcode, D
                 continue;
 
             append_volume_and_layer_range_filaments(*object, filament_count, plate_extruders);
+            append_inner_core_filament(object->config, full_config, print_wide_filament(full_config, "inner_core_filament_id", filament_count, 0), filament_count, plate_extruders);
 
             bool obj_support = false;
             const ConfigOption* obj_support_opt = object->config.option("enable_support");
@@ -3585,11 +3602,12 @@ std::map<int, size_t> PartPlate::get_object_filament_extruders(
     const double sparse_infill_density = effective_float("sparse_infill_density");
     const int top_shell_layers = effective_int("top_shell_layers");
     const int bottom_shell_layers = effective_int("bottom_shell_layers");
-    const std::array<std::pair<const char *, bool>, 6> feature_filament_keys = {
+    const std::array<std::pair<const char *, bool>, 7> feature_filament_keys = {
         std::pair{ "outer_wall_filament_id", wall_loops > 0 || has_brim },
         std::pair{ "inner_wall_filament_id", wall_loops > 1 },
         std::pair{ "sparse_infill_filament_id", sparse_infill_density > 0.0 },
-        std::pair{ "internal_solid_filament_id", sparse_infill_density > 0.0 || top_shell_layers > 0 || bottom_shell_layers > 0 },
+        std::pair{ "inner_core_filament_id", effective_bool("inner_core") },
+        std::pair{ "internal_solid_filament_id", sparse_infill_density > 0.0 || top_shell_layers > 0 || bottom_shell_layers > 0 || effective_bool("inner_core") },
         std::pair{ "top_surface_filament_id", top_shell_layers > 0 },
         std::pair{ "bottom_surface_filament_id", bottom_shell_layers > 0 }
     };
