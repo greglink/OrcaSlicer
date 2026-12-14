@@ -342,6 +342,8 @@ struct SurfaceFillParams
     // Orca: forced print order of surface fill loops/fragments for center-based patterns.
     SurfaceFillOrder fill_order = SurfaceFillOrder::Default;
     bool             global_fill{false};
+    // The region of an inner core filled from trees or an octree of its own, which cannot be filled along with other regions.
+    int              inner_core_region{-1};
 
 	bool operator<(const SurfaceFillParams &rhs) const {
 #define RETURN_COMPARE_NON_EQUAL(KEY) if (this->KEY < rhs.KEY) return true; if (this->KEY > rhs.KEY) return false;
@@ -388,6 +390,7 @@ struct SurfaceFillParams
         RETURN_COMPARE_NON_EQUAL(separated_infills);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, fill_order);
         RETURN_COMPARE_NON_EQUAL(global_fill);
+        RETURN_COMPARE_NON_EQUAL(inner_core_region);
 
 		return false;
 	}
@@ -425,7 +428,8 @@ struct SurfaceFillParams
                 this->adaptive_infill_gradient  == rhs.adaptive_infill_gradient  &&
                 this->smooth_factor           == rhs.smooth_factor           &&
                 this->fill_order              == rhs.fill_order              &&
-                this->global_fill             == rhs.global_fill;
+                this->global_fill             == rhs.global_fill             &&
+                this->inner_core_region       == rhs.inner_core_region;
 	}
 };
 
@@ -1058,6 +1062,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                 params.separated_infills = region_config.separated_infills && is_separable_infill_pattern(params.pattern) &&
                                            params.extrusion_role != erTopSolidInfill && params.extrusion_role != erBottomSurface;
 
+                params.inner_core_region = layerm.region().is_inner_core() && (params.pattern == ipLightning || is_octree_infill_pattern(params.pattern)) ? int(region_id) : -1;
+
                 // Orca: only the TPMS sparse infill is graded; reset otherwise, as params is reused.
                 params.adaptive_infill_mode = is_adaptive_infill_pattern(params.pattern) && params.extrusion_role == erInternalInfill ?
                                            region_config.adaptive_infill_mode.value : AdaptiveInfillMode::Disabled;
@@ -1399,7 +1405,7 @@ void export_group_fills_to_svg(const char *path, const std::vector<SurfaceFill> 
 #endif
 
 // friend to Layer
-void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLightning::Generator* lightning_generator)
+void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, const FillLightning::RegionGenerators* lightning_generators)
 {
 	for (LayerRegion *layerm : m_regions)
 		layerm->fills.clear();
@@ -1447,7 +1453,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             fill_concentric->print_config = &this->object()->print()->config();
             fill_concentric->print_object_config = &this->object()->config();
         } else if (surface_fill.params.pattern == ipLightning)
-            dynamic_cast<FillLightning::Filler*>(f.get())->generator = lightning_generator;
+            dynamic_cast<FillLightning::Filler*>(f.get())->generator = lightning_generators ? lightning_generators->region(surface_fill.region_id) : nullptr;
         // calculate flow spacing for infill pattern generation
         bool using_internal_flow = ! surface_fill.surface.is_solid() && ! surface_fill.params.bridge;
         double link_max_length = 0.;
@@ -1609,7 +1615,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
  * - For lightning/adaptive patterns, the respective generators are wired so their
  *   polylines match the final infill layout.
  */
-Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdaptive::RegionOctrees* fill_octrees, FillLightning::Generator* lightning_generator) const
+Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdaptive::RegionOctrees* fill_octrees, const FillLightning::RegionGenerators* lightning_generators) const
 {
     LockRegionParam skin_inner_param;
     std::vector<SurfaceFill> surface_fills = group_fills(*this, skin_inner_param);
@@ -1674,7 +1680,7 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdapti
         f->print_object_config = &this->object()->config();
 
         if (surface_fill.params.pattern == ipLightning)
-            dynamic_cast<FillLightning::Filler *>(f.get())->generator = lightning_generator;
+            dynamic_cast<FillLightning::Filler *>(f.get())->generator = lightning_generators ? lightning_generators->region(surface_fill.region_id) : nullptr;
 
         // calculate flow spacing for infill pattern generation
         double link_max_length = 0.;

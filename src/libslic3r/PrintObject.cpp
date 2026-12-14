@@ -641,6 +641,18 @@ void PrintObject::make_perimeters()
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
 
+    if (std::any_of(m_shared_regions->all_regions.begin(), m_shared_regions->all_regions.end(), [](const auto &region) { return region->is_inner_core(); })) {
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [this](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
+                m_print->throw_if_canceled();
+                for (LayerRegion *layerm : m_layers[layer_idx]->regions())
+                    if (layerm->region().is_inner_core())
+                        layerm->make_inner_core_walls();
+            }
+        });
+        m_print->throw_if_canceled();
+    }
+
     this->set_done(posPerimeters);
 }
 
@@ -705,6 +717,9 @@ void PrintObject::prepare_infill()
     // Orca: Brought this function call before the process_external_surfaces, to allow bridges over holes to expand more than
     // one perimeter. Example of this is the bridge over the benchy lettering.
     this->discover_horizontal_shells();
+    m_print->throw_if_canceled();
+
+    this->discover_inner_core_shells();
     m_print->throw_if_canceled();
 
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -846,7 +861,7 @@ void PrintObject::infill()
             [this](const tbb::blocked_range<size_t>& range) {
                 for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                     m_print->throw_if_canceled();
-                    m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, this->m_lightning_generator.get());
+                    m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, &this->m_lightning_generators);
                 }
             }
         );
@@ -1286,16 +1301,22 @@ FillAdaptive::RegionOctrees PrintObject::prepare_adaptive_infill_data(
     return octrees;
 }
 
-FillLightning::GeneratorPtr PrintObject::prepare_lightning_infill_data()
+FillLightning::RegionGenerators PrintObject::prepare_lightning_infill_data()
 {
-    bool has_lightning_infill = false;
-    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id)
-        if (const PrintRegionConfig& config = this->printing_region(region_id).config(); config.sparse_infill_density > 0 && config.sparse_infill_pattern == ipLightning) {
-            has_lightning_infill = true;
-            break;
-        }
+    const auto throw_on_cancel = [this]() { this->throw_if_canceled(); };
 
-    return has_lightning_infill ? FillLightning::build_generator(std::as_const(*this), [this]() -> void { this->throw_if_canceled(); }) : FillLightning::GeneratorPtr();
+    FillLightning::RegionGenerators out;
+    out.inner_cores.resize(this->num_printing_regions());
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
+        const PrintRegion &region = this->printing_region(region_id);
+        if (region.config().sparse_infill_density <= 0 || region.config().sparse_infill_pattern != ipLightning)
+            continue;
+        if (region.is_inner_core())
+            out.inner_cores[region_id] = FillLightning::build_generator(*this, throw_on_cancel, &region);
+        else if (! out.object)
+            out.object = FillLightning::build_generator(*this, throw_on_cancel);
+    }
+    return out;
 }
 
 AdaptiveInfillFields PrintObject::prepare_adaptive_infill_fields() const
@@ -1490,6 +1511,15 @@ bool PrintObject::invalidate_state_by_config_options(
 
     std::vector<PrintObjectStep> steps;
     bool invalidated = false;
+    // The shape of an inner core also follows the walls and shells of the object, and the width of its own walls and infill.
+    if (m_shared_regions != nullptr &&
+        std::any_of(m_shared_regions->all_regions.begin(), m_shared_regions->all_regions.end(), [](const auto &region) { return region->is_inner_core(); }) &&
+        std::any_of(opt_keys.begin(), opt_keys.end(), [](const t_config_option_key &opt_key) {
+            return opt_key == "wall_loops" || opt_key == "alternate_extra_wall"
+                || opt_key == "top_shell_layers" || opt_key == "top_shell_thickness" || opt_key == "bottom_shell_layers" || opt_key == "bottom_shell_thickness"
+                || opt_key == "line_width" || opt_key == "outer_wall_line_width" || opt_key == "inner_wall_line_width" || opt_key == "sparse_infill_line_width"
+                || opt_key == "outer_wall_filament_id" || opt_key == "inner_wall_filament_id" || opt_key == "sparse_infill_filament_id"; }))
+        steps.emplace_back(posSlice);
     for (const t_config_option_key &opt_key : opt_keys) {
         if (   opt_key == "brim_width"
             || opt_key == "leading_brim_length"
@@ -1588,7 +1618,14 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "interlocking_beam_layer_count"
             || opt_key == "interlocking_depth"
             || opt_key == "interlocking_boundary_avoidance"
-            || opt_key == "interlocking_beam_width") {
+            || opt_key == "interlocking_beam_width"
+            || opt_key == "inner_core"
+            || opt_key == "inner_core_offset"
+            || opt_key == "inner_core_membrane_radius"
+            || opt_key == "inner_core_wall_loops"
+            || opt_key == "inner_core_shell_layers"
+            || opt_key == "inner_core_sparse_infill_density"
+            || opt_key == "inner_core_filament_id") {
             steps.emplace_back(posSlice);
 		} else if (
                opt_key == "elefant_foot_compensation"
@@ -1753,6 +1790,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "sparse_infill_flow_ratio") {
             steps.emplace_back(posInfill);
         } else if (opt_key == "sparse_infill_pattern"
+                   || opt_key == "inner_core_sparse_infill_pattern"
                    || opt_key == "adaptive_infill_mode"
                    || opt_key == "adaptive_infill_interior_density"
                    || opt_key == "adaptive_infill_gradient"
@@ -3477,7 +3515,7 @@ void PrintObject::bridge_over_infill()
         });
 
         // Use the modified surfaces to generate expanded lightning anchors
-        this->m_lightning_generator = this->prepare_lightning_infill_data();
+        this->m_lightning_generators = this->prepare_lightning_infill_data();
 
         // And now restore carefully the original surfaces, again using move to avoid reallocation and preserving the validity of the
         // pointers in surface candidates
@@ -3519,7 +3557,7 @@ void PrintObject::bridge_over_infill()
                 size_t lidx = layers_to_generate_infill[job_idx];
                 infill_lines.at(
                     lidx) = po->get_layer(lidx)->generate_sparse_infill_polylines_for_anchoring(&po->m_adaptive_fill_octrees,
-                                                                                                po->m_lightning_generator.get());
+                                                                                                &po->m_lightning_generators);
             }
         });
 #ifdef DEBUG_BRIDGE_OVER_INFILL
@@ -4594,12 +4632,20 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &defau
     clamp_feature_filament_to_valid(config.internal_solid_filament_id, num_extruders);
     clamp_feature_filament_to_valid(config.top_surface_filament_id, num_extruders);
     clamp_feature_filament_to_valid(config.bottom_surface_filament_id, num_extruders);
-    if (config.sparse_infill_density.value < 0.00011f)
+    // Default is resolved for each feature when the region of the core is derived, see inner_core_region_config().
+    if (config.inner_core_filament_id.value < 0 || config.inner_core_filament_id.value > int(num_extruders))
+        config.inner_core_filament_id.value = 0;
+    config.inner_core_wall_loops.value   = std::max(1, config.inner_core_wall_loops.value);
+    config.inner_core_shell_layers.value = std::max(1, config.inner_core_shell_layers.value);
+    // Percent.
+    constexpr double min_sparse_infill_density = 0.00011f;
+    if (config.sparse_infill_density.value < min_sparse_infill_density)
         // Switch of infill for very low infill rates, also avoid division by zero in infill generator for these very low rates.
         // See GH issue #5910.
         config.sparse_infill_density.value = 0;
     else
         config.sparse_infill_density.value = std::min(config.sparse_infill_density.value, 100.);
+    config.inner_core_sparse_infill_density.value = config.inner_core_sparse_infill_density.value < min_sparse_infill_density ? 0. : std::min(config.inner_core_sparse_infill_density.value, 100.);
     // None still allows painting, so invalid parameters must disable fuzzy skin outright.
     if (config.fuzzy_skin.value != FuzzySkinType::Disabled_fuzzy && (config.fuzzy_skin_point_distance.value < 0.01 || config.fuzzy_skin_thickness.value < 0.001))
         config.fuzzy_skin.value = FuzzySkinType::Disabled_fuzzy;
@@ -4610,6 +4656,7 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &defau
         config.sparse_infill_density.value        = 0;
         // Per-range spiral has no solid floor inside the band (unlike global spiral_mode).
         config.bottom_shell_layers.value          = 0;
+        config.inner_core.value                   = false;
     }
     return config;
 }
@@ -4704,6 +4751,7 @@ SlicingParameters PrintObject::slicing_parameters(const DynamicPrintConfig &full
 				if (range_and_config.second.has("outer_wall_filament_id") ||
 					range_and_config.second.has("inner_wall_filament_id") ||
 					range_and_config.second.has("sparse_infill_filament_id") ||
+					range_and_config.second.has("inner_core_filament_id") ||
 					range_and_config.second.has("internal_solid_filament_id") ||
 					range_and_config.second.has("top_surface_filament_id") ||
 					range_and_config.second.has("bottom_surface_filament_id"))
@@ -5139,6 +5187,85 @@ void PrintObject::discover_horizontal_shells()
     }     // for each region
 #endif    /* SLIC3R_DEBUG_SLICE_PROCESSING */
 } // void PrintObject::discover_horizontal_shells()
+
+// Closes the inner cores off with solid infill: the lowest layers of a core above its floors, and the uppermost below its
+// ceilings. Where a floor or a ceiling slopes, the core steps back a little on every layer, and its walls cover that step by
+// themselves as long as it is narrower than they are. Only wider steps get solid infill, over the whole of the step and the
+// walls it ends on.
+// An empty core has nothing that could hold up solid infill below its ceiling. Its sloping roofs only have steps wider than
+// the walls when they are very shallow, and these are closed from above, by the region around the core.
+void PrintObject::discover_inner_core_shells()
+{
+    // Gaps beside the walls narrower than this part of a line come from rounding, or close when the lines are laid down.
+    constexpr double negligible_gap = 0.25;
+
+    const size_t num_layers = m_layers.size();
+    for (size_t core_id = 0; core_id < this->num_printing_regions(); ++ core_id) {
+        const PrintRegion &core = this->printing_region(core_id);
+        if (! core.is_inner_core())
+            continue;
+
+        // The floor and the ceiling of the core where they need solid infill, by the core's layer next to it.
+        std::vector<ExPolygons> floors(num_layers), ceilings(num_layers);
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [this, core_id, &core, &floors, &ceilings](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+                m_print->throw_if_canceled();
+                const LayerRegion &layerm   = *m_layers[layer_id]->regions()[core_id];
+                const ExPolygons  &cavities = layerm.inner_core_cavities;
+                if (cavities.empty())
+                    continue;
+                const float      walls         = float(core.config().inner_core_wall_loops.value * layerm.flow(frPerimeter).scaled_spacing());
+                const float      gap           = float(0.5 * negligible_gap * layerm.flow(frSolidInfill).scaled_width());
+                const ExPolygons inside        = offset_ex(cavities, - walls);
+                const auto       exposed_towards = [&cavities, &inside, walls, gap](const Layer *next) {
+                    ExPolygons next_cores;
+                    if (next != nullptr)
+                        for (const LayerRegion *region : next->regions())
+                            if (region->region().is_inner_core())
+                                append(next_cores, to_expolygons(region->slices.surfaces));
+                    const ExPolygons exposed = opening_ex(diff_ex(inside, next_cores), gap);
+                    return exposed.empty() ? exposed : intersection_ex(offset_ex(exposed, walls), cavities);
+                };
+                floors[layer_id]   = exposed_towards(m_layers[layer_id]->lower_layer);
+                ceilings[layer_id] = exposed_towards(m_layers[layer_id]->upper_layer);
+            }
+        });
+
+        const auto make_solid = [](LayerRegion &layerm, const ExPolygons &shell) {
+            const ExPolygons internal = to_expolygons(layerm.fill_surfaces.filter_by_type(stInternal));
+            ExPolygons       solid    = intersection_ex(internal, shell);
+            if (solid.empty())
+                return;
+            append(solid, to_expolygons(layerm.fill_surfaces.filter_by_type(stInternalSolid)));
+            layerm.fill_surfaces.remove_types({ stInternal, stInternalSolid });
+            layerm.fill_surfaces.append(diff_ex(internal, shell), stInternal);
+            layerm.fill_surfaces.append(union_safety_offset_ex(solid), stInternalSolid);
+        };
+        const int  num_shells = core.config().inner_core_shell_layers.value;
+        const bool empty      = core.config().sparse_infill_density.value <= 0;
+        tbb::parallel_for(tbb::blocked_range<int>(0, int(num_layers)), [&](const tbb::blocked_range<int> &range) {
+            for (int layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+                m_print->throw_if_canceled();
+                const auto collect = [layer_id](const std::vector<ExPolygons> &areas, int from, int to) {
+                    ExPolygons out;
+                    for (int i = std::max(0, layer_id + from); i <= std::min(int(areas.size()) - 1, layer_id + to); ++ i)
+                        append(out, areas[i]);
+                    return out;
+                };
+                const LayerRegionPtrs &regions = m_layers[layer_id]->regions();
+                ExPolygons             shell   = collect(floors, 1 - num_shells, 0);
+                if (! empty)
+                    append(shell, collect(ceilings, 0, num_shells - 1));
+                else if (const ExPolygons above = union_safety_offset_ex(collect(ceilings, - num_shells, -1)); ! above.empty())
+                    for (LayerRegion *layerm : regions)
+                        if (! layerm->region().is_inner_core())
+                            make_solid(*layerm, above);
+                if (! shell.empty())
+                    make_solid(*regions[core_id], union_safety_offset_ex(shell));
+            }
+        });
+    }
+}
 
 // combine fill surfaces across layers to honor the "infill every N layers" option
 // Idempotence of this method is guaranteed by the fact that we don't remove things from
