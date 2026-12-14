@@ -169,6 +169,52 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
         g.process_classic();
 }
 
+void LayerRegion::make_inner_core_walls()
+{
+    if (this->inner_core_cavities.empty())
+        return;
+
+    const int    loops         = this->region().config().inner_core_wall_loops.value;
+    const Flow   flow          = this->flow(frPerimeter);
+    const double spacing       = flow.scaled_spacing();
+    const double solid_spacing = this->flow(frSolidInfill).scaled_spacing();
+    // As PerimeterGenerator does between the innermost wall and the infill.
+    const double overlap = scale_(this->region().config().infill_wall_overlap.get_abs_value(unscale<double>(0.5 * (spacing + solid_spacing))));
+
+    this->fill_expolygons.clear();
+    this->fill_no_overlap_expolygons.clear();
+    for (const ExPolygon &cavity : this->inner_core_cavities) {
+        // The infill around the core ends at the edge of the cavity, so the outermost wall is moved over its ends.
+        const ExPolygons outline = offset_ex(cavity, float(overlap));
+
+        ExtrusionEntityCollection walls;
+        // From the infill around the core inwards, so that where the core's ceiling slopes each loop has the one before to hold on to.
+        for (int loop = 0; loop < loops; ++ loop)
+            for (const ExPolygon &area : offset_ex(outline, - float((loop + 0.5) * spacing))) {
+                const auto add_wall = [&walls, &flow, loop](const Polygon &polygon, ExtrusionLoopRole role) {
+                    ExtrusionPath path(erPerimeter, flow.mm3_per_mm(), flow.width(), flow.height());
+                    path.polyline = Polyline3(polygon.split_at_first_point());
+                    ExtrusionLoop wall(std::move(path), role);
+                    // The outer wall of an object is 0.
+                    wall.inset_idx = loop + 1;
+                    walls.append(std::move(wall));
+                };
+                add_wall(area.contour, loop + 1 == loops ? elrInternal : elrDefault);
+                for (const Polygon &hole : area.holes)
+                    add_wall(hole, elrHole);
+            }
+        if (! walls.empty())
+            this->perimeters.append(std::move(walls));
+
+        // Leave out what is too narrow for the infill.
+        const double     inner_edge = loops * spacing;
+        const double     collapse   = 0.5 * solid_spacing;
+        append(this->fill_expolygons,            offset2_ex(outline, - float(inner_edge + collapse), float(collapse + overlap)));
+        append(this->fill_no_overlap_expolygons, offset2_ex(outline, - float(inner_edge + collapse), float(collapse)));
+    }
+    this->fill_surfaces.set(this->fill_expolygons, stInternal);
+}
+
 #if 1
 
 // Extract surfaces of given type from surfaces, extract fill (layer) thickness of one of the surfaces.
@@ -616,7 +662,8 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     Surfaces tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
 
     // turn too small internal regions into solid regions according to the user setting
-    if (!this->layer()->object()->print()->config().spiral_mode && !this->is_spiral_vase_active() && this->region().config().sparse_infill_density.value > 0) {
+    // The narrow end of an inner core has nothing solid infill could rest on or would hold up.
+    if (!this->layer()->object()->print()->config().spiral_mode && !this->is_spiral_vase_active() && this->region().config().sparse_infill_density.value > 0 && ! this->region().is_inner_core()) {
         // scaling an area requires two calls!
         double min_area = scale_(scale_(this->region().config().minimum_sparse_infill_area.value));
         ExPolygons small_regions{};

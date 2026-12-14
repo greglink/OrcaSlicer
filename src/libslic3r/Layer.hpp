@@ -37,7 +37,7 @@ namespace FillAdaptive {
 };
 
 namespace FillLightning {
-    class Generator;
+    struct RegionGenerators;
 };
 
 namespace sla {
@@ -78,6 +78,9 @@ public:
     // needing support material)
 //    Polygons                    bridged;
 
+    // Cavities of the inner core printed by this region, filled in only when the region is one. Walls are drawn inside each.
+    ExPolygons                  inner_core_cavities;
+
     // collection of polylines representing the unsupported bridge edges
     Polylines          			unsupported_bridge_edges;
 
@@ -97,6 +100,8 @@ public:
     void    prepare_fill_surfaces();
     //BBS
     void    make_perimeters(const SurfaceCollection &slices, const LayerRegionPtrs &compatible_regions, SurfaceCollection* fill_surfaces, ExPolygons* fill_no_overlap);
+    // Draws the walls inside the cavities of the inner core printed by this region and leaves the rest of them to the infill.
+    void    make_inner_core_walls();
     void    process_external_surfaces(const Layer *lower_layer, const Polygons *lower_layer_covered);
     double  infill_area_threshold() const;
     // Trim surfaces by trimming polygons. Used by the elephant foot compensation at the 1st layer.
@@ -217,9 +222,9 @@ public:
     void                    make_perimeters();
     // Phony version of make_fills() without parameters for Perl integration only.
     void                    make_fills() { this->make_fills(nullptr); }
-    void                    make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLightning::Generator* lightning_generator = nullptr);
+    void                    make_fills(const FillAdaptive::RegionOctrees* fill_octrees, const FillLightning::RegionGenerators* lightning_generators = nullptr);
     Polylines               generate_sparse_infill_polylines_for_anchoring(const FillAdaptive::RegionOctrees *fill_octrees,
-                                                                           FillLightning::Generator* lightning_generator) const;
+                                                                           const FillLightning::RegionGenerators* lightning_generators) const;
     void 					make_ironing();
     // Returns the filament id (1-based) the region is ironed with, or -1 when the
     // region is not ironed.

@@ -101,6 +101,7 @@ namespace FillLightning {
     class Generator;
     struct GeneratorDeleter;
     using GeneratorPtr = std::unique_ptr<Generator, GeneratorDeleter>;
+    struct RegionGenerators;
 }; // namespace FillLightning
 
 // Print step IDs for keeping track of the print state.
@@ -144,9 +145,9 @@ class PrintRegion
 public:
     PrintRegion() = default;
     PrintRegion(const PrintRegionConfig &config);
-    PrintRegion(const PrintRegionConfig &config, const size_t config_hash, int print_object_region_id = -1, ObjectID gradient_volume_id = ObjectID()) : m_config(config), m_config_hash(config_hash), m_print_object_region_id(print_object_region_id), m_gradient_volume_id(gradient_volume_id) {}
+    PrintRegion(const PrintRegionConfig &config, const size_t config_hash, int print_object_region_id = -1, ObjectID gradient_volume_id = ObjectID(), int inner_core_parent_wall_filament = 0) : m_config(config), m_config_hash(config_hash), m_print_object_region_id(print_object_region_id), m_gradient_volume_id(gradient_volume_id), m_inner_core_parent_wall_filament(inner_core_parent_wall_filament) {}
     PrintRegion(PrintRegionConfig &&config);
-    PrintRegion(PrintRegionConfig &&config, const size_t config_hash, int print_object_region_id = -1, ObjectID gradient_volume_id = ObjectID()) : m_config(std::move(config)), m_config_hash(config_hash), m_print_object_region_id(print_object_region_id), m_gradient_volume_id(gradient_volume_id) {}
+    PrintRegion(PrintRegionConfig &&config, const size_t config_hash, int print_object_region_id = -1, ObjectID gradient_volume_id = ObjectID(), int inner_core_parent_wall_filament = 0) : m_config(std::move(config)), m_config_hash(config_hash), m_print_object_region_id(print_object_region_id), m_gradient_volume_id(gradient_volume_id), m_inner_core_parent_wall_filament(inner_core_parent_wall_filament) {}
     ~PrintRegion() = default;
 
 // Methods NOT modifying the PrintRegion's state:
@@ -160,6 +161,11 @@ public:
     // Default-constructed (invalid) means this region is not tied to a specific volume — preserves
     // existing behavior for all paths not using per_part_gradient.
     ObjectID                    gradient_volume_id() const throw() { return m_gradient_volume_id; }
+    // Whether this region prints the inner core of the regions it was derived from, see inner_core_region_config().
+    bool                        is_inner_core() const throw() { return m_inner_core_parent_wall_filament > 0; }
+    // Filament of the inner walls of the parents of a core region, 0 for other regions. The walls of the object are generated
+    // over its core too, so this is the filament that has to match there, not that of the core's own walls.
+    int                         inner_core_parent_wall_filament() const throw() { return m_inner_core_parent_wall_filament; }
 	// 1-based extruder identifier for this region and role.
 	unsigned int 				extruder(FlowRole role) const;
     Flow                        flow(const PrintObject &object, FlowRole role, double layer_height, bool first_layer = false) const;
@@ -193,10 +199,16 @@ private:
     // letting same-color volumes within a combined ModelObject be tracked separately for gradient
     // emission. Default invalid -> region keying behaves exactly as before.
     ObjectID           m_gradient_volume_id;
+    // A core region may have the same config as the region it was derived from, but it has to stay apart from it.
+    int                m_inner_core_parent_wall_filament { 0 };
 };
 
-inline bool operator==(const PrintRegion &lhs, const PrintRegion &rhs) { return lhs.config_hash() == rhs.config_hash() && lhs.config() == rhs.config(); }
+inline bool operator==(const PrintRegion &lhs, const PrintRegion &rhs) { return lhs.config_hash() == rhs.config_hash() && lhs.inner_core_parent_wall_filament() == rhs.inner_core_parent_wall_filament() && lhs.config() == rhs.config(); }
 inline bool operator!=(const PrintRegion &lhs, const PrintRegion &rhs) { return ! (lhs == rhs); }
+
+// Config of the region printing the inner core of a parent region. Each inner_core_<key> stands in for the key or keys
+// of the same meaning, everything else is the parent's.
+PrintRegionConfig inner_core_region_config(const PrintRegionConfig &parent);
 
 template<typename T>
 class ConstVectorOfPtrsAdaptor {
@@ -312,6 +324,14 @@ public:
         int          parent_print_object_region_id(const LayerRangeRegions &layer_range) const;
     };
 
+    // Region printing the inner core of a VolumeRegion, PaintedRegion or FuzzySkinPaintedRegion.
+    // Both point to PrintObjectRegions::all_regions.
+    struct InnerCoreRegion
+    {
+        PrintRegion *parent { nullptr };
+        PrintRegion *region { nullptr };
+    };
+
     // One slice over the PrintObject (possibly the whole PrintObject) and a list of ModelVolumes and their bounding boxes
     // possibly clipped by the layer_height_range.
     struct LayerRangeRegions
@@ -327,6 +347,8 @@ public:
         std::vector<VolumeRegion>           volume_regions;
         std::vector<PaintedRegion>          painted_regions;
         std::vector<FuzzySkinPaintedRegion> fuzzy_skin_painted_regions;
+        // One for each region with an inner core, sorted by the parent's print_object_region_id().
+        std::vector<InnerCoreRegion>        inner_core_regions;
 
         bool has_volume(const ObjectID id) const {
             auto it = lower_bound_by_predicate(this->volumes.begin(), this->volumes.end(), [id](const VolumeExtents &l) { return l.volume_id < id; });
@@ -609,6 +631,7 @@ private:
     std::vector<std::set<int>> detect_extruder_geometric_unprintables() const;
 
     void slice_volumes();
+    void apply_inner_core_segmentation();
     // Belt mode: shift the sliced layer grid (layer print_z and the belt floor
     // clipping shift) by delta, used by Print::_align_belt_purge_layers() to
     // snap the purge prism's layers onto the printed objects' layer grid.
@@ -657,11 +680,12 @@ private:
     void bridge_over_infill();
     void clip_fill_surfaces();
     void discover_horizontal_shells();
+    void discover_inner_core_shells();
     void combine_infill();
     void _generate_support_material();
     FillAdaptive::RegionOctrees prepare_adaptive_infill_data(
         const std::vector<std::pair<const Surface*, const Layer*>>& surfaces_w_layer) const;
-    FillLightning::GeneratorPtr prepare_lightning_infill_data();
+    FillLightning::RegionGenerators prepare_lightning_infill_data();
     AdaptiveInfillFields prepare_adaptive_infill_fields() const;
 
     // BBS
@@ -712,7 +736,7 @@ private:
 
     FillAdaptive::RegionOctrees             m_adaptive_fill_octrees;
     std::vector<BoundingBox>                m_separated_body_bboxes;
-    FillLightning::GeneratorPtr m_lightning_generator;
+    FillLightning::RegionGenerators         m_lightning_generators;
     AdaptiveInfillFields m_adaptive_infill_fields;
 
     std::vector < VolumeSlices >            firstLayerObjSliceByVolume;

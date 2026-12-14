@@ -14,7 +14,7 @@ namespace Slic3r {
 class ConfigBase;
 
 inline constexpr const char *feature_filament_keys[] = {
-    "outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+    "outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id", "inner_core_filament_id",
     "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id"
 };
 

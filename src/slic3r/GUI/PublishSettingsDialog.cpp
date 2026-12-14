@@ -500,6 +500,7 @@ std::set<size_t> project_used_filament_slots(const PresetBundle& bundle, const D
     const int glb_outer_wall     = print_cfg.opt_int("outer_wall_filament_id");
     const int glb_inner_wall     = print_cfg.opt_int("inner_wall_filament_id");
     const int glb_sparse_infill  = print_cfg.opt_int("sparse_infill_filament_id");
+    const int glb_inner_core     = print_cfg.opt_int("inner_core_filament_id");
     const int glb_internal_solid = print_cfg.opt_int("internal_solid_filament_id");
     const int glb_top_surface    = print_cfg.opt_int("top_surface_filament_id");
     const int glb_bottom_surface = print_cfg.opt_int("bottom_surface_filament_id");
@@ -551,6 +552,12 @@ std::set<size_t> project_used_filament_slots(const PresetBundle& bundle, const D
 
         const int obj_sparse = obj_id("sparse_infill_filament_id");
         add_1based(obj_sparse != 0 ? obj_sparse : glb_sparse_infill);
+
+        const ConfigOption* core_opt = mo->config.option("inner_core");
+        if (core_opt != nullptr ? core_opt->getBool() : print_cfg.opt_bool("inner_core")) {
+            const int obj_inner_core = obj_id("inner_core_filament_id");
+            add_1based(obj_inner_core != 0 ? obj_inner_core : glb_inner_core);
+        }
 
         const int obj_internal_solid = obj_id("internal_solid_filament_id");
         add_1based(obj_internal_solid != 0 ? obj_internal_solid : glb_internal_solid);

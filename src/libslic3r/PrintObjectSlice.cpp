@@ -20,6 +20,7 @@
 #include "ElephantFootCompensation.hpp"
 #include "ExPolygon.hpp"
 #include "Exception.hpp"
+#include "Feature/InnerCore/InnerCore.hpp"
 #include "Flow.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
@@ -985,6 +986,10 @@ void PrintObject::slice()
     // Detect and process holes that should be converted to polyholes
     this->_transform_hole_to_polyholes();
 
+    // Derived from the final outlines of the layers.
+    this->apply_inner_core_segmentation();
+    m_print->throw_if_canceled();
+
     // BBS: the actual first layer slices stored in layers are re-sorted by volume group and will be used to generate brim
     groupingVolumesForBrim(this, m_layers, firstLayerReplacedBy);
 
@@ -1382,6 +1387,120 @@ bool apply_fuzzy_skin_segmentation(PrintObject &print_object, ThrowOnCancel thro
     return any_geometry_moved.load(std::memory_order_relaxed);
 }
 
+namespace {
+
+// Shape of the core printed by a core region.
+InnerCoreParams inner_core_params(const PrintObject &object, const PrintRegion &region)
+{
+    const PrintRegionConfig &config       = region.config();
+    const double             layer_height = object.config().layer_height.value;
+    const double             wall_spacing = region.flow(object, frPerimeter, layer_height).spacing();
+
+    InnerCoreParams params;
+    // The core starts below the top shell and above the bottom shell. Without layers there is no shell, whatever its thickness.
+    const auto shell = [layer_height](int layers, double thickness) { return layers > 0 ? std::max(layers * layer_height, thickness) : 0.; };
+    // It starts behind the walls of the object too, with a line of infill in between.
+    const int    loops       = config.wall_loops.value + (config.alternate_extra_wall.value ? 1 : 0);
+    const double walls       = loops > 0 ? region.flow(object, frExternalPerimeter, layer_height).width() + (loops - 1) * wall_spacing : 0.;
+    const double infill_line = region.flow(object, frInfill, layer_height).width();
+    params.offset = std::max({ config.inner_core_offset.value, walls + infill_line, shell(config.top_shell_layers.value, config.top_shell_thickness.value),
+                               shell(config.bottom_shell_layers.value, config.bottom_shell_thickness.value) });
+    // Room for a line of infill along the walls on both sides.
+    params.min_width       = 2. * (config.inner_core_wall_loops.value * wall_spacing + infill_line);
+    params.membrane_radius = config.inner_core_membrane_radius.value;
+    return params;
+}
+
+} // namespace
+
+// Moves the area of the inner cores from the regions with an inner core to the regions printing it.
+void PrintObject::apply_inner_core_segmentation()
+{
+    const auto &layer_ranges = m_shared_regions->layer_ranges;
+    // Spiral vase has no inside.
+    if (m_layers.empty() || m_print->config().spiral_mode.value ||
+        std::all_of(layer_ranges.begin(), layer_ranges.end(), [](const PrintObjectRegions::LayerRangeRegions &range) { return range.inner_core_regions.empty(); }))
+        return;
+
+    BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - inner core";
+    const auto throw_on_cancel = [this]() { m_print->throw_if_canceled(); };
+
+    // Part of a cavity that clipping may take off without cutting it.
+    static constexpr double clipping_noise = 1e-4;
+
+    std::vector<InnerCoreLayer> layers;
+    layers.reserve(m_layers.size());
+    for (const Layer *layer : m_layers)
+        layers.push_back({ &layer->lslices, layer->bottom_z(), layer->print_z });
+
+    // Regions usually share the shape of their cores.
+    std::vector<InnerCoreParams>         shapes;
+    std::vector<std::vector<ExPolygons>> shape_cavities;
+    std::vector<size_t>                  shape_of_region(this->num_printing_regions(), 0);
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
+        const PrintRegion &region = this->printing_region(region_id);
+        if (! region.is_inner_core())
+            continue;
+        const InnerCoreParams params = inner_core_params(*this, region);
+        const size_t          shape  = std::find(shapes.begin(), shapes.end(), params) - shapes.begin();
+        if (shape == shapes.size()) {
+            shapes.emplace_back(params);
+            shape_cavities.emplace_back(Slic3r::inner_core_cavities(layers, params, throw_on_cancel));
+        }
+        shape_of_region[region_id] = shape;
+    }
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [this, &layer_ranges, &shapes, &shape_cavities, &shape_of_region, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+        auto it_layer_range = layer_range_first(layer_ranges, m_layers[range.begin()]->slice_z);
+        for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
+            throw_on_cancel();
+            Layer &layer = *m_layers[layer_idx];
+            it_layer_range = layer_range_next(layer_ranges, it_layer_range, layer.slice_z);
+
+            for (LayerRegion *core : layer.regions()) {
+                if (! core->region().is_inner_core())
+                    continue;
+                const size_t      shape    = shape_of_region[core->region().print_object_region_id()];
+                const ExPolygons &cavities = shape_cavities[shape][layer_idx];
+                if (cavities.empty())
+                    continue;
+                std::vector<LayerRegion*> parents;
+                ExPolygons                parents_area;
+                for (const PrintObjectRegions::InnerCoreRegion &inner_core : it_layer_range->inner_core_regions)
+                    if (inner_core.region == &core->region()) {
+                        parents.emplace_back(layer.get_region(inner_core.parent->print_object_region_id()));
+                        append(parents_area, to_expolygons(parents.back()->slices.surfaces));
+                    }
+                if (parents.size() > 1)
+                    // As when the slices of several regions are merged into lslices.
+                    parents_area = closing_ex(parents_area, scaled<float>(10. * EPSILON));
+                if (parents_area.empty())
+                    continue;
+
+                // The core belongs to its parents only where they are. What is left of a cavity has to fit its walls too.
+                for (const ExPolygon &cavity : cavities) {
+                    const double area   = cavity.area();
+                    ExPolygons   inside = intersection_ex(ExPolygons{ cavity }, parents_area);
+                    if (area - Slic3r::area(inside) > clipping_noise * area)
+                        inside = opening_ex(inside, scaled<float>(0.5 * shapes[shape].min_width));
+                    else
+                        inside = { cavity };
+                    append(core->inner_core_cavities, std::move(inside));
+                }
+                const ExPolygons core_area = union_ex(core->inner_core_cavities);
+                if (core_area.empty())
+                    continue;
+
+                for (LayerRegion *parent : parents) {
+                    // Filter out unprintable polygons. Detailed explanation is inside apply_mm_segmentation.
+                    const ExPolygons remaining = diff_ex(parent->slices.surfaces, core_area);
+                    parent->slices.set(opening_ex(remaining, scaled<float>(5. * EPSILON)), stInternal);
+                }
+                core->slices.set(intersection_ex(core_area, parents_area), stInternal);
+            }
+        }
+    });
+}
 
 // 1) Decides Z positions of the layers,
 // 2) Initializes layers and their regions

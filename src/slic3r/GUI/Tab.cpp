@@ -3668,6 +3668,15 @@ void TabPrint::build()
         optgroup->append_single_option_line("detect_narrow_internal_solid_infill", "strength_settings_advanced#detect-narrow-internal-solid-infill");
         optgroup->append_single_option_line("ensure_vertical_shell_thickness", "strength_settings_advanced#ensure-vertical-shell-thickness");
 
+        optgroup = page->new_optgroup(L("Nested infill"), L"param_infill");
+        optgroup->append_single_option_line("inner_core", "strength_settings_nested_infill#nested-infill");
+        optgroup->append_single_option_line("inner_core_offset", "strength_settings_nested_infill#inner-infill-depth");
+        optgroup->append_single_option_line("inner_core_sparse_infill_density", "strength_settings_nested_infill#inner-infill-density");
+        optgroup->append_single_option_line("inner_core_sparse_infill_pattern", "strength_settings_nested_infill#inner-infill-pattern");
+        optgroup->append_single_option_line("inner_core_wall_loops", "strength_settings_nested_infill#inner-infill-walls");
+        optgroup->append_single_option_line("inner_core_shell_layers", "strength_settings_nested_infill#inner-infill-solid-layers");
+        optgroup->append_single_option_line("inner_core_membrane_radius", "strength_settings_nested_infill#inner-infill-rounding");
+
     page = add_options_page(L("Speed"), "custom-gcode_speed"); // ORCA: icon only visible on placeholders
         // Orca: each speed below is followed by its volumetric alternative; ConfigManipulation shows one of the two.
         optgroup = page->new_optgroup(L("Speed definition"), L"param_volumetric_speed", 15);
@@ -3857,6 +3866,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("outer_wall_filament_id", "multimaterial_settings_filament_for_features#outer-walls");
         optgroup->append_single_option_line("inner_wall_filament_id", "multimaterial_settings_filament_for_features#inner-walls");
         optgroup->append_single_option_line("sparse_infill_filament_id", "multimaterial_settings_filament_for_features#sparse-infill");
+        optgroup->append_single_option_line("inner_core_filament_id", "multimaterial_settings_filament_for_features#inner-infill");
         optgroup->append_single_option_line("internal_solid_filament_id", "multimaterial_settings_filament_for_features#internal-solid-infill");
         optgroup->append_single_option_line("top_surface_filament_id", "multimaterial_settings_filament_for_features#top-surface");
         optgroup->append_single_option_line("bottom_surface_filament_id", "multimaterial_settings_filament_for_features#bottom-surface");

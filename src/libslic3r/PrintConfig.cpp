@@ -4246,6 +4246,79 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Octagram Spiral"));
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipCrossHatch));
 
+    const ConfigOptionDef *def_sparse_infill_pattern = def;
+
+    def = this->add("inner_core", coBool);
+    def->label = L("Nested infill");
+    def->category = L("Strength");
+    def->tooltip = L("Splits the sparse infill into two zones. Near every surface, up to the inner infill depth, the part is printed as usual. "
+                     "Deeper inside, an inner zone gets walls of its own and its own infill density, pattern and filament, "
+                     "usually sparser, to save filament and time on large parts.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("inner_core_offset", coFloat);
+    def->label = L("Inner infill depth");
+    def->category = L("Strength");
+    def->tooltip = L("Distance from every surface of the object, including its top, its bottom and its holes, to the inner zone. "
+                     "The inner zone never reaches into the walls or the top and bottom shells, whatever the depth.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(10));
+
+    def = this->add("inner_core_membrane_radius", coFloat);
+    def->label = L("Inner infill rounding");
+    def->category = L("Strength");
+    def->tooltip = L("Rounds the edges and corners of the inner zone with this radius, so that the walls between the two zones curve "
+                     "instead of folding at the corners of the part. 0 keeps the inner zone at the same depth everywhere. "
+                     "A part needs to be thicker than twice the depth and the rounding together to have an inner zone.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("inner_core_wall_loops", coInt);
+    def->label = L("Inner infill walls");
+    def->category = L("Strength");
+    def->tooltip = L("Number of walls between the two zones. The infill on both sides joins these walls.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("inner_core_shell_layers", coInt);
+    def->label = L("Inner infill solid layers");
+    def->category = L("Strength");
+    def->tooltip = L("Number of solid layers that close the inner zone off at its floor and at its ceiling. "
+                     "They are part of the inner zone and print with its filament.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(2));
+
+    def = this->add("inner_core_sparse_infill_density", coPercent);
+    def->label = L("Inner infill density");
+    def->category = L("Strength");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Density of the sparse infill of the inner zone. The solid layers at its ceiling rest on this infill. "
+                     "0% leaves the inner zone empty, and its ceiling then has to bridge the whole zone.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(7));
+
+    def = this->add("inner_core_sparse_infill_pattern", coEnum);
+    def->label = L("Inner infill pattern");
+    def->category = L("Strength");
+    def->tooltip = L("Line pattern of the sparse infill of the inner zone.");
+    def->enum_keys_map = def_sparse_infill_pattern->enum_keys_map;
+    def->enum_values   = def_sparse_infill_pattern->enum_values;
+    def->enum_labels   = def_sparse_infill_pattern->enum_labels;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipGyroid));
+
     def = this->add("sparse_infill_smooth_factor", coPercent);
     def->label = L("Sparse infill smooth factor");
     def->category = L("Strength");
@@ -5395,6 +5468,15 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Infill");
     def->category = L("Extruders");
     def->tooltip = L("Filament to print internal sparse infill.\n\"Default\" uses the active object/part filament.");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("inner_core_filament_id", coInt);
+    def->gui_type = ConfigOptionDef::GUIType::i_enum_open;
+    def->label = L("Inner infill");
+    def->category = L("Extruders");
+    def->tooltip = L("Filament to print the walls, the solid layers and the infill of the inner zone of nested infill.\n\"Default\" uses the same filaments as the infill and walls around it.");
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(0));

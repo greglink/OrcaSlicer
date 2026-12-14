@@ -98,6 +98,16 @@ void PrintRegion::collect_object_printing_extruders(const PrintConfig &print_con
     	emplace_extruder(region_config.top_surface_filament_id);
     if (region_config.bottom_shell_layers.value > 0)
     	emplace_extruder(region_config.bottom_surface_filament_id);
+    if (region_config.inner_core.value && ! print_config.spiral_mode.value) {
+        const int core_filament = region_config.inner_core_filament_id.value;
+        emplace_extruder(core_filament > 0 ? core_filament : region_config.inner_wall_filament_id.value);
+        emplace_extruder(core_filament > 0 ? core_filament : region_config.internal_solid_filament_id.value);
+        if (region_config.inner_core_sparse_infill_density.value > 0)
+            emplace_extruder(core_filament > 0 ? core_filament : region_config.sparse_infill_filament_id.value);
+        else
+            // The region around an empty core may have to close its roof from above.
+            emplace_extruder(region_config.internal_solid_filament_id);
+    }
 }
 
 void PrintRegion::collect_object_printing_extruders(const Print &print, std::vector<unsigned int> &object_extruders) const

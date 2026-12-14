@@ -202,9 +202,13 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
 {
     const PrintRegionConfig& config       = a.config();
     const PrintRegionConfig& other_config = b.config();
+    // The inner walls of the object never run through its core, which prints walls of its own with its own filament.
+    const auto object_wall_filament = [](const PrintRegion &region) {
+        return region.is_inner_core() ? region.inner_core_parent_wall_filament() : region.config().inner_wall_filament_id.value;
+    };
 
         return config.outer_wall_filament_id       == other_config.outer_wall_filament_id
-		&& config.inner_wall_filament_id       == other_config.inner_wall_filament_id
+		&& object_wall_filament(a)             == object_wall_filament(b)
 		&& config.wall_loops                  == other_config.wall_loops
 		&& config.wall_sequence               == other_config.wall_sequence
 		&& config.is_infill_first             == other_config.is_infill_first
@@ -513,7 +517,8 @@ void Layer::make_perimeters()
 	                for (LayerRegion *layerm : layerms) {
 	                    for (const Surface &surface : layerm->slices.surfaces)
 	                        slices[surface.extra_perimeters].emplace_back(surface);
-	                    if (layerm->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
+	                    // The walls belong to the regions around the inner core, never to the core.
+	                    if (! layerm->region().is_inner_core() && layerm->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
 	                    	layerm_config = layerm;
 	                }
 	                for (const ExPolygon &expoly : clipped)

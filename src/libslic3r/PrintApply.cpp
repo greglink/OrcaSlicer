@@ -822,6 +822,36 @@ void print_region_ref_inc(PrintRegion &r) { ++ r.m_ref_cnt; }
 void print_region_ref_reset(PrintRegion &r) { r.m_ref_cnt = 0; }
 int  print_region_ref_cnt(const PrintRegion &r) { return r.m_ref_cnt; }
 
+PrintRegionConfig inner_core_region_config(const PrintRegionConfig &parent)
+{
+    PrintRegionConfig config = parent;
+    config.sparse_infill_density.value = parent.inner_core_sparse_infill_density.value;
+    config.sparse_infill_pattern.value = parent.inner_core_sparse_infill_pattern.value;
+    if (const int filament = parent.inner_core_filament_id.value; filament > 0) {
+        config.sparse_infill_filament_id.value  = filament;
+        config.inner_wall_filament_id.value     = filament;
+        config.internal_solid_filament_id.value = filament;
+    }
+    return config;
+}
+
+// Regions of a layer range with an inner core, sorted by print_object_region_id().
+static std::vector<PrintRegion*> inner_core_parents(const PrintObjectRegions::LayerRangeRegions &layer_range)
+{
+    std::vector<PrintRegion*> out;
+    const auto add = [&out](const auto &regions) {
+        for (const auto &region : regions)
+            if (region.region != nullptr && region.region->config().inner_core.value)
+                out.emplace_back(region.region);
+    };
+    add(layer_range.volume_regions);
+    add(layer_range.painted_regions);
+    add(layer_range.fuzzy_skin_painted_regions);
+    std::sort(out.begin(), out.end(), [](const PrintRegion *l, const PrintRegion *r) { return l->print_object_region_id() < r->print_object_region_id(); });
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 // Verify whether the PrintRegions of a PrintObject are still valid, possibly after updating the region configs.
 // Before region configs are updated, callback_invalidate() is called to possibly stop background processing.
 // Returns false if this object needs to be resliced because regions were merged or split.
@@ -953,6 +983,35 @@ bool verify_update_print_object_regions(
         }
     }
 
+    // Verify and / or update PrintRegions printing the inner cores.
+    for (const PrintObjectRegions::LayerRangeRegions &layer_range : print_object_regions.layer_ranges) {
+        const std::vector<PrintRegion*> parents = inner_core_parents(layer_range);
+        if (! std::equal(parents.begin(), parents.end(), layer_range.inner_core_regions.begin(), layer_range.inner_core_regions.end(),
+                [](const PrintRegion *parent, const PrintObjectRegions::InnerCoreRegion &region) { return parent == region.parent; }))
+            // The inner core was enabled or disabled for some region. We need to reslice.
+            return false;
+        for (const PrintObjectRegions::InnerCoreRegion &region : layer_range.inner_core_regions) {
+            if (region.region->inner_core_parent_wall_filament() != region.parent->config().inner_wall_filament_id.value)
+                // The walls of the object may be merged with those of other regions now. We need to reslice.
+                return false;
+            PrintRegionConfig cfg = inner_core_region_config(region.parent->config());
+            if (cfg != region.region->config()) {
+                // Region configuration changed.
+                if (print_region_ref_cnt(*region.region) == 0) {
+                    // Region is referenced for the first time. Just change its parameters.
+                    // Stop the background process before assigning new configuration to the regions.
+                    t_config_option_keys diff = region.region->config().diff(cfg);
+                    callback_invalidate(region.region->config(), cfg, diff);
+                    region.region->config_apply_only(cfg, diff, false);
+                } else {
+                    // Region is referenced multiple times, thus the region is being split. We need to reslice.
+                    return false;
+                }
+            }
+            print_region_ref_inc(*region.region);
+        }
+    }
+
     // Lastly verify, whether some regions were not merged.
     {
         std::vector<const PrintRegion*> regions;
@@ -970,7 +1029,9 @@ bool verify_update_print_object_regions(
                 // splitting) and must NOT be flagged as a merge. When per-part is off all regions
                 // carry an invalid (default) gradient_volume_id, so the AND condition is always
                 // true and behavior matches the legacy check.
+                // An inner core printed with the settings of its parent stays a region of its own.
                 if (regions[i]->config() == regions[j]->config()
+                    && regions[i]->inner_core_parent_wall_filament() == regions[j]->inner_core_parent_wall_filament()
                     && regions[i]->gradient_volume_id() == regions[j]->gradient_volume_id()) {
                     // Regions were merged. We need to reslice.
                     return false;
@@ -1095,6 +1156,7 @@ static PrintObjectRegions* generate_print_object_regions(
             r.volume_regions.clear();
             r.painted_regions.clear();
             r.fuzzy_skin_painted_regions.clear();
+            r.inner_core_regions.clear();
         }
     } else {
         out->trafo_bboxes = trafo;
@@ -1110,17 +1172,18 @@ static PrintObjectRegions* generate_print_object_regions(
     // Look up or create a PrintRegion. The optional volume_tag, when valid (non-zero ObjectID),
     // keys the region to one ModelVolume so two volumes with identical settings still get
     // separate regions — needed so each part can run its own gradient. A default (invalid)
-    // tag reproduces the previous lookup exactly.
-    auto get_create_region = [&region_set, &all_regions](PrintRegionConfig &&config, ObjectID volume_tag = ObjectID()) -> PrintRegion* {
+    // tag reproduces the previous lookup exactly. An inner core never shares a region with the rest of the object.
+    auto get_create_region = [&region_set, &all_regions](PrintRegionConfig &&config, ObjectID volume_tag = ObjectID(), int inner_core_parent_wall_filament = 0) -> PrintRegion* {
         size_t hash = config.hash();
-        auto it = Slic3r::lower_bound_by_predicate(region_set.begin(), region_set.end(), [&config, hash, volume_tag](const PrintRegion* l) {
+        auto it = Slic3r::lower_bound_by_predicate(region_set.begin(), region_set.end(), [&config, hash, volume_tag, inner_core_parent_wall_filament](const PrintRegion* l) {
             return l->config_hash() < hash || (l->config_hash() == hash && l->config() < config)
-                || (l->config_hash() == hash && l->config() == config && l->gradient_volume_id() < volume_tag); });
+                || (l->config_hash() == hash && l->config() == config && l->gradient_volume_id() < volume_tag)
+                || (l->config_hash() == hash && l->config() == config && l->gradient_volume_id() == volume_tag && l->inner_core_parent_wall_filament() < inner_core_parent_wall_filament); });
         if (it != region_set.end() && (*it)->config_hash() == hash && (*it)->config() == config
-            && (*it)->gradient_volume_id() == volume_tag)
+            && (*it)->gradient_volume_id() == volume_tag && (*it)->inner_core_parent_wall_filament() == inner_core_parent_wall_filament)
             return *it;
         // Insert into a sorted array, it has O(n) complexity, but the calling algorithm has an O(n^2*log(n)) complexity anyways.
-        all_regions.emplace_back(std::make_unique<PrintRegion>(std::move(config), hash, int(all_regions.size()), volume_tag));
+        all_regions.emplace_back(std::make_unique<PrintRegion>(std::move(config), hash, int(all_regions.size()), volume_tag, inner_core_parent_wall_filament));
         PrintRegion *region = all_regions.back().get();
         region_set.emplace(it, region);
         return region;
@@ -1269,6 +1332,10 @@ static PrintObjectRegions* generate_print_object_regions(
         }
     }
 
+    for (PrintObjectRegions::LayerRangeRegions &layer_range : layer_ranges_regions)
+        for (PrintRegion *parent : inner_core_parents(layer_range))
+            layer_range.inner_core_regions.push_back({ parent,
+                get_create_region(inner_core_region_config(parent->config()), parent->gradient_volume_id(), parent->config().inner_wall_filament_id.value) });
 
     // Save the slot_per_part_enabled bit vector that produced these regions, so the guard in
     // Print::apply can detect changes on the next call even when PrintRegionConfig did not
@@ -1312,6 +1379,8 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
             const unsigned int i = (unsigned int)std::max(0, id - 1);
             extruders.emplace_back(i >= num_extruders ? 0 : i);
         }
+        if (config.inner_core.value && config.inner_core_filament_id.value > 0)
+            extruders.emplace_back((unsigned int)config.inner_core_filament_id.value - 1);
     };
     for (const ModelObject *model_object : m_model.objects) {
         if (std::none_of(model_object->instances.begin(), model_object->instances.end(), [](const ModelInstance *mi) { return mi->is_printable(); }))

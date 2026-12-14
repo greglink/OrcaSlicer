@@ -2659,6 +2659,20 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 return err;
     }
 
+    if (! m_config.spiral_mode)
+        for (const PrintObject *object : m_objects)
+            if (const auto regions = object->all_regions(); std::any_of(regions.begin(), regions.end(), [](const PrintRegion &region) {
+                    const PrintRegionConfig &cfg = region.config();
+                    return cfg.inner_core.value && cfg.inner_core_sparse_infill_density.value <= 0.;
+                })) {
+                // TRN %1% is the object name.
+                warn(Slic3r::format(_u8L("The inner infill density of the object %1% is 0%%. Its inner zone is empty, and the solid layers "
+                                         "at its ceiling have to bridge the whole zone, which may sag or fail on large parts."),
+                                    object->model_object()->name),
+                     "inner_core_sparse_infill_density", object);
+                break;
+            }
+
     for (const PrintObject *object : m_objects)
         for (const PrintRegion &region : object->all_regions()) {
             const PrintRegionConfig &cfg = region.config();
