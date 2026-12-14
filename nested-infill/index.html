@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nested infill viewer</title>
+<meta name="description" content="Interactive 3D view of nested infill for 3D printing: an outer infill zone up to a set depth from every surface, and an inner zone with its own density. Change the depth and the rounding of the membrane between the zones and see the shape and the infill it saves.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1d2021);--view:light-dark(#e4e8e8,#2a2e30);--ink:light-dark(#15201f,#eef2f1);--soft:light-dark(#546462,#a3b0ae);--line:light-dark(#cfd7d6,#434a4b);--accent:light-dark(#00796b,#3cc2b1);--on:light-dark(#e0f2ef,#12403b)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:grid;grid-template-columns:360px minmax(0,1fr);overflow:hidden}
+aside{padding:20px;overflow-y:auto;border-right:1px solid var(--line)}
+h1{font-size:23px;line-height:1.15;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:15px;margin:20px 0 4px}
+p{margin:8px 0 0;color:var(--soft)}
+small{display:block;margin-top:8px;color:var(--soft);font-size:13px;line-height:1.4}
+a{color:var(--accent)}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:6px;min-height:34px;padding:4px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[aria-pressed=true]{background:var(--on);border-color:var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.slider{margin-top:8px}
+.slider label{display:flex;justify-content:space-between;gap:8px}
+.slider output{color:var(--soft);font-variant-numeric:tabular-nums}
+input{accent-color:var(--accent)}
+input[type=range]{width:100%;height:28px;margin:2px 0 0}
+.key{display:flex;align-items:center;gap:8px;margin-top:6px;color:var(--soft)}
+.key i{width:14px;height:14px;border-radius:3px;flex:none}
+table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:tabular-nums}
+td{padding:3px 0;border-bottom:1px solid var(--line)}
+td:last-child{text-align:right;padding-left:8px}
+tr.big td{font-weight:600;border-bottom:0}
+main{position:relative;background:var(--view);overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;display:block}
+canvas:active{cursor:grabbing}
+#views{position:absolute;left:14px;top:14px}
+#views button{background:var(--bg)}
+#hint{position:absolute;left:14px;bottom:12px;margin:0;font-size:13px;pointer-events:none}
+#busy{position:absolute;right:14px;top:14px;margin:0;background:var(--bg);border-radius:6px;padding:4px 10px;font-size:13px}
+#busy[hidden]{display:none}
+@media(max-width:760px){body{grid-template-columns:minmax(0,1fr);grid-template-rows:55% minmax(0,1fr)}main{order:-1}aside{border:0;border-top:1px solid var(--line);padding:14px 16px}#hint{display:none}}
+</style>
+</head>
+<body>
+<aside>
+<h1>Nested infill</h1>
+<p>Two infill zones. Up to the <b>depth</b> from every surface, the part is printed as usual. Deeper inside, an inner zone gets its own walls, density, pattern and filament. The <b>membrane</b> between the zones is the inner zone's wall. <b>Rounding</b> rolls a ball of that radius around the inside of the inner zone; 0 keeps the membrane at the same depth everywhere.</p>
+
+<h2>Part</h2>
+<div class="row" id="parts" role="group" aria-label="Part"></div>
+
+<h2>Membrane</h2>
+<div class="slider"><label for="depth">Inner infill depth <output id="depthOut"></output></label><input type="range" id="depth" min="2" max="30" step="1" value="12"></div>
+<div class="slider"><label for="radius">Inner infill rounding <output id="radiusOut"></output></label><input type="range" id="radius" min="0" max="40" step="1" value="15"></div>
+
+<h2>Sparse infill</h2>
+<div class="slider"><label for="outer">Outer infill density <output id="outerOut"></output></label><input type="range" id="outer" min="5" max="40" step="1" value="25"></div>
+<div class="slider"><label for="inner">Inner infill density <output id="innerOut"></output></label><input type="range" id="inner" min="0" max="30" step="1" value="7"></div>
+<table aria-label="Sparse infill of the part">
+<tr><td>Outer zone</td><td id="vOuter"></td></tr>
+<tr><td>Inner zone</td><td id="vInner"></td></tr>
+<tr><td>Membrane, one wall</td><td id="vWall"></td></tr>
+<tr class="big"><td>Infill plastic, against the outer density everywhere</td><td id="vSave"></td></tr>
+</table>
+<small>A volume estimate of the sparse infill alone. Outer walls, top and bottom shells and the inner zone's solid layers are left out, so the saving on the whole part is smaller. Slicer results and strength are in the pull request.</small>
+
+<h2>Cutaway</h2>
+<div class="row" id="cuts" role="group" aria-label="Cut"><button data-cut="y" aria-pressed="true">Front to back</button><button data-cut="x">Side to side</button><button data-cut="z">Level</button><button data-cut="off">Whole</button></div>
+<input type="range" id="cutAt" min="0" max="1000" value="500" aria-label="Position of the cut">
+<div class="key"><i style="background:rgb(138,143,143)"></i>Walls and shells, 1.2 mm</div>
+<div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone</div>
+<div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone, seen through the cut: its membrane in 3D</div>
+<small>Computed in your browser on a grid of about a millimeter, from the distance of every point to the surface, as the slicer computes it on layer outlines. <a href="https://github.com/greglink/OrcaSlicer/tree/nested-infill">Source of the feature</a></small>
+</aside>
+<main>
+<canvas id="gl" aria-label="The part cut open, with the membrane between the infill zones"></canvas>
+<div class="row" id="views"><button data-view="start">3D</button><button data-view="front">Front</button><button data-view="top">Top</button></div>
+<p id="busy">Computing…</p>
+<p id="hint">Drag to turn, right-drag or shift-drag to move, scroll to zoom.</p>
+</main>
+<script>
+// ---- Geometry on a voxel grid: pure functions, no DOM.
+const Geo = (() => {
+  const INF = 1e20;
+  // Squared distance transform of one line (Felzenszwalb and Huttenlocher).
+  function line(f, n, d, v, z) {
+    let k = -1;
+    for (let q = 0; q < n; ++q) {
+      if (f[q] >= INF) continue;
+      let s = -INF;
+      while (k >= 0) {
+        const r = v[k];
+        s = ((f[q] + q * q) - (f[r] + r * r)) / (2 * (q - r));
+        if (s <= z[k]) --k; else break;
+      }
+      ++k; v[k] = q; z[k] = k === 0 ? -INF : s; z[k + 1] = INF;
+    }
+    if (k < 0) { for (let q = 0; q < n; ++q) d[q] = INF; return; }
+    let j = 0;
+    for (let q = 0; q < n; ++q) {
+      while (z[j + 1] < q) ++j;
+      const r = v[j];
+      d[q] = (q - r) * (q - r) + f[r];
+    }
+  }
+  // Squared distance of every voxel to the nearest seed voxel, in voxels.
+  function edt(seed, nx, ny, nz) {
+    const g = new Float32Array(nx * ny * nz);
+    for (let i = 0; i < g.length; ++i) g[i] = seed[i] ? 0 : INF;
+    const m = Math.max(nx, ny, nz), f = new Float64Array(m), d = new Float64Array(m), v = new Int32Array(m), z = new Float64Array(m + 1);
+    for (let zz = 0; zz < nz; ++zz) for (let y = 0; y < ny; ++y) {
+      const o = (zz * ny + y) * nx;
+      for (let q = 0; q < nx; ++q) f[q] = g[o + q];
+      line(f, nx, d, v, z);
+      for (let q = 0; q < nx; ++q) g[o + q] = d[q];
+    }
+    for (let zz = 0; zz < nz; ++zz) for (let x = 0; x < nx; ++x) {
+      const o = zz * ny * nx + x;
+      for (let q = 0; q < ny; ++q) f[q] = g[o + q * nx];
+      line(f, ny, d, v, z);
+      for (let q = 0; q < ny; ++q) g[o + q * nx] = d[q];
+    }
+    const layer = nx * ny;
+    for (let c = 0; c < layer; ++c) {
+      for (let q = 0; q < nz; ++q) f[q] = g[c + q * layer];
+      line(f, nz, d, v, z);
+      for (let q = 0; q < nz; ++q) g[c + q * layer] = d[q];
+    }
+    return g;
+  }
+  // A part on a grid of voxels of size h, with the squared depth of every voxel below the surface. The surface lies half a voxel
+  // beyond the center of the last solid voxel, so a voxel center is sqrt(depth2) - 0.5 voxels deep.
+  function part(solid, nx, ny, nz, h) {
+    const outside = new Uint8Array(solid.length);
+    for (let i = 0; i < solid.length; ++i) outside[i] = solid[i] ? 0 : 1;
+    return { solid, nx, ny, nz, h, depth2: edt(outside, nx, ny, nz) };
+  }
+  const deeper = (p, mm) => { const t = mm / p.h + 0.5; return t * t; };
+  // The inner zone, 1 for its voxels: deeper than depth, and reached by a ball of the radius that stays deeper than depth.
+  function inner(p, depth, radius) {
+    const n = p.solid.length, out = new Uint8Array(n), t0 = deeper(p, depth);
+    if (radius <= 0) {
+      for (let i = 0; i < n; ++i) out[i] = p.solid[i] && p.depth2[i] >= t0 ? 1 : 0;
+      return out;
+    }
+    const centers = new Uint8Array(n), t1 = deeper(p, depth + radius);
+    let any = false;
+    for (let i = 0; i < n; ++i) if (p.solid[i] && p.depth2[i] >= t1) { centers[i] = 1; any = true; }
+    if (!any) return out;
+    // Half a voxel more, as a voxel is in when its center is reached and the ball reaches past the centers it holds.
+    const reach = edt(centers, p.nx, p.ny, p.nz), r = radius / p.h + 0.5, r2 = r * r;
+    for (let i = 0; i < n; ++i) out[i] = reach[i] <= r2 && p.depth2[i] >= t0 ? 1 : 0;
+    return out;
+  }
+  // Volumes in mm³ of the shell (up to shell mm deep), the outer zone and the inner zone.
+  function measure(p, zone, shell) {
+    const t = deeper(p, shell), v = p.h * p.h * p.h;
+    let outer = 0, innerV = 0, shellV = 0;
+    for (let i = 0; i < p.solid.length; ++i) {
+      if (!p.solid[i]) continue;
+      if (zone[i]) ++innerV; else if (p.depth2[i] >= t) ++outer; else ++shellV;
+    }
+    return { shell: shellV * v, outer: outer * v, inner: innerV * v };
+  }
+  // The boundary of the voxels that are set, as a smooth indexed mesh (naive surface nets) in mm, with its area in mm².
+  function surface(nx, ny, nz, h, set) {
+    const val = (x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz && set[(z * ny + y) * nx + x] ? 1 : 0;
+    // Cells span 2x2x2 voxels; cell (x, y, z) has its lowest voxel at (x, y, z), from -1 on.
+    const cx = nx + 1, cy = ny + 1, cz = nz + 1, cell = new Int32Array(cx * cy * cz).fill(-1);
+    const cid = (x, y, z) => ((z + 1) * cy + (y + 1)) * cx + (x + 1);
+    const pos = [];
+    const E = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+    const corner = new Uint8Array(8);
+    for (let z = -1; z < nz; ++z) for (let y = -1; y < ny; ++y) for (let x = -1; x < nx; ++x) {
+      let mask = 0;
+      for (let c = 0; c < 8; ++c) { corner[c] = val(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2 & 1)); mask |= corner[c] << c; }
+      if (mask === 0 || mask === 255) continue;
+      let sx = 0, sy = 0, sz = 0, cnt = 0;
+      for (const [a, b] of E) {
+        if (corner[a] === corner[b]) continue;
+        sx += ((a & 1) + (b & 1)) / 2; sy += ((a >> 1 & 1) + (b >> 1 & 1)) / 2; sz += ((a >> 2 & 1) + (b >> 2 & 1)) / 2; ++cnt;
+      }
+      cell[cid(x, y, z)] = pos.length / 3;
+      pos.push((x + sx / cnt + 0.5) * h, (y + sy / cnt + 0.5) * h, (z + sz / cnt + 0.5) * h);
+    }
+    const idx = [];
+    for (let z = 0; z <= nz; ++z) for (let y = 0; y <= ny; ++y) for (let x = 0; x <= nx; ++x) {
+      const here = val(x, y, z);
+      for (let a = 0; a < 3; ++a) {
+        const p = [x, y, z];
+        p[a] -= 1;
+        if (here === val(p[0], p[1], p[2])) continue;
+        // The four cells around the face between voxel (x, y, z) and the one before it along axis a.
+        const b = (a + 1) % 3, c = (a + 2) % 3, q = [x, y, z], ids = [];
+        for (const [db, dc] of [[1, 1], [0, 1], [0, 0], [1, 0]]) {
+          const k = [0, 0, 0];
+          k[a] = q[a] - 1; k[b] = q[b] - db; k[c] = q[c] - dc;
+          ids.push(cell[cid(k[0], k[1], k[2])]);
+        }
+        if (ids.some(i => i < 0)) continue;
+        // Outward normal: towards the empty voxel.
+        if (here) idx.push(ids[0], ids[1], ids[2], ids[0], ids[2], ids[3]);
+        else idx.push(ids[0], ids[2], ids[1], ids[0], ids[3], ids[2]);
+      }
+    }
+    const P = new Float32Array(pos), N = new Float32Array(pos.length), I = new Uint32Array(idx);
+    let area = 0;
+    for (let t = 0; t < I.length; t += 3) {
+      const i = I[t] * 3, j = I[t + 1] * 3, k = I[t + 2] * 3;
+      const ux = P[j] - P[i], uy = P[j + 1] - P[i + 1], uz = P[j + 2] - P[i + 2], vx = P[k] - P[i], vy = P[k + 1] - P[i + 1], vz = P[k + 2] - P[i + 2];
+      const nx_ = uy * vz - uz * vy, ny_ = uz * vx - ux * vz, nz_ = ux * vy - uy * vx;
+      area += 0.5 * Math.hypot(nx_, ny_, nz_);
+      for (const o of [i, j, k]) { N[o] += nx_; N[o + 1] += ny_; N[o + 2] += nz_; }
+    }
+    return { pos: P, nrm: N, idx: I, area };
+  }
+  return { edt, part, inner, measure, surface, deeper };
+})();
+
+// ---- Parts, solid where inside(x, y, z) in mm.
+const PARTS = [
+  { id: 'cube', name: '80 mm cube', size: [80, 80, 80], inside: () => true,
+    about: 'The cube of the strength simulation in the pull request.' },
+  { id: 'block', name: 'Test part', size: [200, 140, 150], inside: (x, y, z) => {
+      if (z < 90) return true;
+      if (x < 70) return true;
+      if (z < 120 && x >= 85 && y < 60) return true;
+      if (z < 140 && Math.hypot(x - 150, y - 100) < 32) return true;
+      return false; },
+    about: 'Three blocks of different heights on a common base, 200 × 140 × 150 mm.' },
+  { id: 'figure', name: 'Figure', size: [110, 80, 160], inside: (x, y, z) => {
+      const body = Math.hypot((x - 55) / 50, (y - 40) / 36, (z - 55) / 55) - 1;
+      const head = Math.hypot(x - 55, y - 40, z - 128) / 30 - 1;
+      // Smooth union, so that the neck is round.
+      const k = 0.35, h = Math.max(k - Math.abs(body - head), 0) / k;
+      return Math.min(body, head) - h * h * k * 0.25 < 0 && z > 4; },
+    about: 'A rounded figure, 110 × 80 × 160 mm, as a stand-in for a bust.' },
+];
+
+function voxelize(def) {
+  const [W, D, H] = def.size, h = Math.max(1, Math.cbrt(W * D * H / 1.6e6));
+  // One empty voxel all around.
+  const nx = Math.ceil(W / h) + 2, ny = Math.ceil(D / h) + 2, nz = Math.ceil(H / h) + 2, solid = new Uint8Array(nx * ny * nz);
+  for (let z = 1; z < nz - 1; ++z) for (let y = 1; y < ny - 1; ++y) for (let x = 1; x < nx - 1; ++x) {
+    const px = (x - 0.5) * h, py = (y - 0.5) * h, pz = (z - 0.5) * h;
+    if (px <= W && py <= D && pz <= H && def.inside(px, py, pz)) solid[(z * ny + y) * nx + x] = 1;
+  }
+  return Geo.part(solid, nx, ny, nz, h);
+}
+
+// ---- UI and drawing
+const $ = id => document.getElementById(id);
+const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: true });
+const SHELL = 1.2, WALL = 0.45;
+const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193] };
+const s = { part: 1, cut: 'y', cutAt: 0.5, cam: null };
+let P = null, zone = null, partMesh = null, zoneMesh = null, section = null, area = 0;
+
+if (!gl) { $('busy').textContent = 'This viewer needs WebGL 2, which this browser does not offer.'; throw new Error('no WebGL 2'); }
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); ++i) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return { p, u };
+}
+const meshProg = program(`
+layout(location=0) in vec3 pos;layout(location=1) in vec3 nrm;uniform mat4 view;out vec3 n;out vec3 at;
+void main(){n=nrm;at=pos;gl_Position=view*vec4(pos,1.);}`, `
+uniform vec4 cut;uniform vec3 color,back,light1,light2;uniform float inside;in vec3 n;in vec3 at;out vec4 o;
+void main(){
+  if(dot(at,cut.xyz)>cut.w)discard;
+  vec3 nn=normalize(n);if(!gl_FrontFacing)nn=-nn;
+  float l=0.38+0.6*max(0.,dot(nn,light1))+0.2*max(0.,dot(nn,light2));
+  vec3 c=gl_FrontFacing?color:mix(color,vec3(0.),inside);
+  o=vec4(c*min(l,1.1),1.);
+}`);
+const quadProg = program(`
+layout(location=0) in vec2 uv;uniform mat4 view;uniform vec3 origin,du,dv;out vec2 t;
+void main(){t=uv;gl_Position=view*vec4(origin+du*uv.x+dv*uv.y,1.);}`, `
+uniform sampler2D tex;in vec2 t;out vec4 o;
+void main(){vec4 c=texture(tex,t);if(c.a<0.5)discard;o=vec4(c.rgb,1.);}`);
+const lineProg = program(`layout(location=0) in vec2 p;uniform mat4 view;void main(){gl_Position=view*vec4(p,0.,1.);}`,
+  `uniform vec4 color;out vec4 o;void main(){o=color;}`);
+
+function upload(m) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  for (const [loc, data] of [[0, m.pos], [1, m.nrm]]) {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  }
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao, count: m.idx.length, free() { gl.deleteVertexArray(vao); } };
+}
+const quadVao = (() => {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null); return vao;
+})();
+const tex = gl.createTexture();
+
+// The cut face: walls and shells, outer zone, and the inner zone left open to look into.
+function buildSection() {
+  if (s.cut === 'off') { section = null; return; }
+  const { nx, ny, nz, h } = P, a = { x: 0, y: 1, z: 2 }[s.cut], n = [nx, ny, nz];
+  const b = a === 2 ? 0 : (a === 0 ? 1 : 0), c = a === 2 ? 1 : 2;
+  const k = Math.min(n[a] - 2, Math.max(1, Math.round(s.cutAt * (n[a] - 2)) + 0.5 | 0));
+  const w = n[b], hh = n[c], px = new Uint8Array(w * hh * 4), t = Geo.deeper(P, SHELL);
+  for (let j = 0; j < hh; ++j) for (let i = 0; i < w; ++i) {
+    const q = [0, 0, 0]; q[a] = k; q[b] = i; q[c] = j;
+    const v = (q[2] * ny + q[1]) * nx + q[0], o = (j * w + i) * 4;
+    if (!P.solid[v] || zone[v]) continue;
+    const col = P.depth2[v] >= t ? COLORS.outer : COLORS.shell;
+    px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, hh, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const at = (k + 0.5) * h, origin = [0, 0, 0], du = [0, 0, 0], dv = [0, 0, 0];
+  origin[a] = at; du[b] = w * h; dv[c] = hh * h;
+  const plane = [0, 0, 0]; plane[a] = -1;
+  // Keep what lies beyond the cut, seen from the front; a level cut keeps what is below.
+  if (a === 2) { plane[a] = 1; section = { origin, du, dv, cut: [...plane, at + 0.01] }; }
+  else section = { origin, du, dv, cut: [...plane, -at + 0.01] };
+}
+
+const val = id => +$(id).value;
+function stats() {
+  const m = Geo.measure(P, zone, SHELL), d0 = val('outer') / 100, d1 = val('inner') / 100;
+  const wall = area * WALL, cm3 = v => (v / 1000).toFixed(0) + ' cm³';
+  const base = (m.outer + m.inner) * d0, nested = m.outer * d0 + m.inner * d1 + wall;
+  $('vOuter').textContent = `${cm3(m.outer)} at ${val('outer')}%`;
+  $('vInner').textContent = `${cm3(m.inner)} at ${val('inner')}%`;
+  $('vWall').textContent = cm3(wall);
+  $('vSave').textContent = base > 0 ? `${nested <= base ? '−' : '+'}${Math.abs(100 * (1 - nested / base)).toFixed(0)}%` : '–';
+}
+
+let pending = 0;
+function recompute(full) {
+  $('busy').hidden = false;
+  clearTimeout(pending);
+  pending = setTimeout(() => {
+    if (full) {
+      P = voxelize(PARTS[s.part]);
+      if (partMesh) partMesh.free();
+      partMesh = upload(Geo.surface(P.nx, P.ny, P.nz, P.h, P.solid));
+      if (!s.cam) s.cam = start();
+    }
+    zone = Geo.inner(P, val('depth'), val('radius'));
+    const zm = Geo.surface(P.nx, P.ny, P.nz, P.h, zone);
+    area = zm.area;
+    if (zoneMesh) zoneMesh.free();
+    zoneMesh = upload(zm);
+    buildSection(); stats();
+    $('busy').hidden = true; draw();
+  }, 30);
+}
+
+// ---- Camera
+const center = () => { const d = PARTS[s.part].size; return [d[0] / 2 + P.h, d[1] / 2 + P.h, d[2] / 2 + P.h]; };
+const start = () => ({ yaw: -0.65, pitch: 0.38, zoom: 1, pan: [0, 0, 0] });
+const VIEWS = { start: () => start(), front: () => ({ yaw: 0, pitch: 0, zoom: 1, pan: [0, 0, 0] }), top: () => ({ yaw: 0, pitch: Math.PI / 2 - 1e-3, zoom: 1, pan: [0, 0, 0] }) };
+function camera() {
+  const { yaw, pitch } = s.cam, cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
+  return { right: [cy, sy, 0], up: [-sy * sp, cy * sp, cp], back: [sy * cp, -cy * cp, sp] };
+}
+function matrix(c) {
+  const d = PARTS[s.part].size, radius = Math.hypot(...d) / 2, fov = 0.6, f = 1 / Math.tan(fov / 2), aspect = canvas.width / canvas.height;
+  const dist = radius / Math.sin(fov / 2) / Math.min(1, aspect) / s.cam.zoom, near = Math.max(1, dist - radius * 3), far = dist + radius * 3;
+  const tgt = center().map((v, i) => v + s.cam.pan[i]), dot = v => v[0] * tgt[0] + v[1] * tgt[1] + v[2] * tgt[2];
+  const t = [-dot(c.right), -dot(c.up), -dot(c.back) - dist], A = (far + near) / (near - far), B = 2 * far * near / (near - far), m = [];
+  for (let i = 0; i < 4; ++i) {
+    const x = i < 3 ? c.right[i] : t[0], y = i < 3 ? c.up[i] : t[1], z = i < 3 ? c.back[i] : t[2];
+    m.push(x * f / aspect, y * f, z * A + (i === 3 ? B : 0), -z);
+  }
+  return m;
+}
+
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(render); } }
+function render() {
+  queued = false;
+  if (!P || !s.cam) return;
+  const ratio = Math.min(2, devicePixelRatio), w = Math.round(canvas.clientWidth * ratio), h = Math.round(canvas.clientHeight * ratio);
+  if (!w || !h) return;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  const rgb = getComputedStyle(canvas.parentNode).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(v => v / 255), dark = rgb[0] < 0.5;
+  gl.clearColor(...rgb, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  const c = camera(), m = matrix(c), light = (x, y, z) => [0, 1, 2].map(i => x * c.right[i] + y * c.up[i] + z * c.back[i]);
+  const cut = section ? section.cut : [0, 0, 1, 1e9];
+  gl.useProgram(meshProg.p);
+  const u = meshProg.u;
+  gl.uniformMatrix4fv(u.view, false, m); gl.uniform4fv(u.cut, cut);
+  gl.uniform3fv(u.light1, light(-0.46, 0.6, 0.65)); gl.uniform3fv(u.light2, light(0.7, 0.14, 0.7));
+  // The part, cut open.
+  gl.uniform3fv(u.color, dark ? [0.62, 0.65, 0.66] : [0.8, 0.82, 0.82]); gl.uniform1f(u.inside, 0.35);
+  gl.bindVertexArray(partMesh.vao); gl.drawElements(gl.TRIANGLES, partMesh.count, gl.UNSIGNED_INT, 0);
+  // The membrane, seen from inside the inner zone through the cut.
+  if (zoneMesh.count) {
+    gl.uniform3fv(u.color, COLORS.inner.map(v => v / 255)); gl.uniform1f(u.inside, 0.);
+    gl.bindVertexArray(zoneMesh.vao); gl.drawElements(gl.TRIANGLES, zoneMesh.count, gl.UNSIGNED_INT, 0);
+  }
+  gl.bindVertexArray(null);
+  if (section) {
+    gl.useProgram(quadProg.p);
+    gl.uniformMatrix4fv(quadProg.u.view, false, m);
+    gl.uniform3fv(quadProg.u.origin, section.origin); gl.uniform3fv(quadProg.u.du, section.du); gl.uniform3fv(quadProg.u.dv, section.dv);
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.bindVertexArray(quadVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null);
+  }
+}
+
+// ---- Controls
+PARTS.forEach((p, i) => {
+  const b = document.createElement('button'); b.textContent = p.name; b.title = p.about; b.setAttribute('aria-pressed', i === s.part);
+  b.onclick = () => { s.part = i; s.cam = null; [...$('parts').children].forEach((x, j) => x.setAttribute('aria-pressed', j === i)); recompute(true); };
+  $('parts').append(b);
+});
+function outputs() {
+  $('depthOut').textContent = val('depth') + ' mm';
+  $('radiusOut').textContent = val('radius') ? val('radius') + ' mm' : '0, same depth everywhere';
+  $('outerOut').textContent = val('outer') + '%'; $('innerOut').textContent = val('inner') + '%';
+}
+for (const id of ['depth', 'radius']) $(id).addEventListener('input', () => { outputs(); recompute(false); });
+for (const id of ['outer', 'inner']) $(id).addEventListener('input', () => { outputs(); if (P) stats(); });
+$('cuts').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  s.cut = b.dataset.cut; [...$('cuts').children].forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('cutAt').disabled = s.cut === 'off'; buildSection(); draw();
+});
+$('cutAt').addEventListener('input', () => { s.cutAt = val('cutAt') / 1000; buildSection(); draw(); });
+$('views').addEventListener('click', e => { const b = e.target.closest('button'); if (b && P) { s.cam = VIEWS[b.dataset.view](); draw(); } });
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!drag || !s.cam) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) {
+    const c = camera(), k = Math.hypot(...PARTS[s.part].size) / canvas.clientHeight / s.cam.zoom * 1.2;
+    s.cam.pan = s.cam.pan.map((v, i) => v - (c.right[i] * dx - c.up[i] * dy) * k);
+  } else {
+    s.cam.yaw -= dx * 0.008; s.cam.pitch = Math.max(-1.55, Math.min(1.55, s.cam.pitch + dy * 0.008));
+  }
+  draw();
+});
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('wheel', e => { if (!s.cam) return; e.preventDefault(); s.cam.zoom = Math.max(0.3, Math.min(8, s.cam.zoom * Math.exp(-e.deltaY * 0.0015))); draw(); }, { passive: false });
+new ResizeObserver(draw).observe(canvas);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+outputs(); recompute(true);
+</script>
+</body>
+</html>
