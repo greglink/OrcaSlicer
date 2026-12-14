@@ -1,5 +1,7 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <string>
 
 #include "libslic3r/Config.hpp"
@@ -55,4 +57,19 @@ TEST_CASE("A string list that is not serialized reads its first entry without an
     config.set_key_value("filament_ids", new ConfigOptionStrings({"GFA00", "GFA01"}));
 
     CHECK(get_string_value("filament_ids", config).utf8_string() == "GFA00");
+}
+
+// The lists of patterns leave some out, so that the place of one in its list is not its value.
+TEST_CASE("Every infill pattern reads as its label", "[ConfigValueFormatter]")
+{
+    for (const std::string key : { "sparse_infill_pattern", "inner_core_sparse_infill_pattern" }) {
+        const ConfigOptionDef* def = print_config_def.get(key);
+        REQUIRE(def->enum_values.size() == def->enum_labels.size());
+        for (size_t i = 0; i < def->enum_values.size(); ++i) {
+            CAPTURE(key, def->enum_values[i]);
+            DynamicPrintConfig config;
+            config.set_deserialize_strict(key, def->enum_values[i]);
+            CHECK(get_string_value(key, config).utf8_string() == def->enum_labels[i]);
+        }
+    }
 }

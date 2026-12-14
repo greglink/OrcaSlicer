@@ -907,6 +907,14 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool is_3Dhoneycomb = config->option<ConfigOptionEnum<InfillPattern>>("sparse_infill_pattern")->value == InfillPattern::ip3DHoneycomb;
     toggle_line("infill_complete_top", have_infill && is_3Dhoneycomb, -1, _L("Select 3D Honeycomb infill with nonzero sparse infill density to use this setting."));
 
+    const bool     have_inner_core   = config->opt_bool("inner_core");
+    const wxString inner_core_reason = _L("Enable nested infill to use this setting.");
+    for (auto el : { "inner_core_offset", "inner_core_membrane_radius", "inner_core_wall_loops", "inner_core_shell_layers", "inner_core_sparse_infill_density", "inner_core_filament_id" })
+        toggle_line(el, have_inner_core, -1, inner_core_reason);
+    toggle_line("inner_core_sparse_infill_pattern",
+        have_inner_core && config->option<ConfigOptionPercent>("inner_core_sparse_infill_density")->value > 0, -1,
+        _L("Enable nested infill and use nonzero inner infill density to use this setting."));
+
     bool has_spiral_vase = config->has("spiral_mode") && config->opt_bool("spiral_mode");
     const bool has_range_spiral_vase = config->has("range_spiral_mode") && config->opt_bool("range_spiral_mode");
     if (config->has("range_spiral_mode_smooth"))
