@@ -246,12 +246,13 @@ const Geo = (() => {
       pos.push(o[0] + (i + ax / m) * h, o[1] + (j + ay / m) * h, o[2] + (k + az / m) * h);
     }
     const cid = (i, j, k) => i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz ? -1 : id[i + nx * (j + ny * k)];
-    const idx = [], quad = (a, b, c, d) => { if (a >= 0 && b >= 0 && c >= 0 && d >= 0) idx.push(a, b, c, a, c, d); };
+    // Wound so that every face turns its front towards the positive side of f, which keeps the normals consistent.
+    const idx = [], quad = (flip, a, b, c, d) => { if (a < 0 || b < 0 || c < 0 || d < 0) return; if (flip) idx.push(a, c, b, a, d, c); else idx.push(a, b, c, a, c, d); };
     for (let k = 0; k <= nz; ++k) for (let j = 0; j <= ny; ++j) for (let i = 0; i <= nx; ++i) {
       const s0 = v[i + sx * j + sxy * k] > 0;
-      if (i < nx && j > 0 && k > 0 && s0 !== (v[i + 1 + sx * j + sxy * k] > 0)) quad(cid(i, j - 1, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i, j - 1, k));
-      if (j < ny && i > 0 && k > 0 && s0 !== (v[i + sx * (j + 1) + sxy * k] > 0)) quad(cid(i - 1, j, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i - 1, j, k));
-      if (k < nz && i > 0 && j > 0 && s0 !== (v[i + sx * j + sxy * (k + 1)] > 0)) quad(cid(i - 1, j - 1, k), cid(i, j - 1, k), cid(i, j, k), cid(i - 1, j, k));
+      if (i < nx && j > 0 && k > 0 && s0 !== (v[i + 1 + sx * j + sxy * k] > 0)) quad(s0, cid(i, j - 1, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i, j - 1, k));
+      if (j < ny && i > 0 && k > 0 && s0 !== (v[i + sx * (j + 1) + sxy * k] > 0)) quad(!s0, cid(i - 1, j, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i - 1, j, k));
+      if (k < nz && i > 0 && j > 0 && s0 !== (v[i + sx * j + sxy * (k + 1)] > 0)) quad(s0, cid(i - 1, j - 1, k), cid(i, j - 1, k), cid(i, j, k), cid(i - 1, j, k));
     }
     const P = new Float32Array(pos), N = new Float32Array(pos.length), I = new Uint32Array(idx);
     for (let t = 0; t < I.length; t += 3) {
