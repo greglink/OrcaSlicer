@@ -72,11 +72,12 @@ canvas:active{cursor:grabbing}
 <h2>Cutaway</h2>
 <div class="row" id="cuts" role="group" aria-label="Cut"><button data-cut="y" aria-pressed="true">Front to back</button><button data-cut="x">Side to side</button><button data-cut="z">Level</button><button data-cut="off">Whole</button></div>
 <input type="range" id="cutAt" min="0" max="1000" value="500" aria-label="Position of the cut">
+<div class="slider"><label for="slab">Infill shown behind the cut <output id="slabOut"></output></label><input type="range" id="slab" min="2" max="80" step="1" value="25"></div>
 <div class="key"><i style="background:rgb(138,143,143)"></i>Walls and shells, 1.2 mm</div>
-<div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone: its infill walls on the cut, on a pale fill</div>
-<div class="key"><i style="background:rgb(12,44,80)"></i>Inner zone: its infill walls on the cut</div>
+<div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone infill</div>
+<div class="key"><i style="background:rgb(222,230,238)"></i>Inner zone infill</div>
 <div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone's membrane in 3D, seen through the gaps</div>
-<small>The cut shows each zone's infill as printed: every layer's lines, 0.45 mm wide, stacked. Density is line length × line width ÷ layer area. For gyroid and TPMS-D that sets the cell size to 2.47 and 3.1 line widths ÷ density, measured by slicing the surfaces. Zoom in to see thin lines. Lightning and the other patterns are left out.</small>
+<small>Behind the cut, each zone's infill walls are drawn in 3D as their centerline surfaces, up to the set distance, so you can look into the zones. On the cut face they are drawn as printed: every layer's lines, 0.45 mm wide, stacked. Density is line length × line width ÷ layer area. For gyroid and TPMS-D that sets the cell size to 2.47 and 3.1 line widths ÷ density, measured by slicing the surfaces. Zoom in to see thin lines. Lightning and the other patterns are left out.</small>
 <small>Computed in your browser on a grid of about a millimeter, from the distance of every point to the surface, as the slicer computes it on layer outlines. <a href="https://github.com/greglink/OrcaSlicer/tree/nested-infill">Source of the feature</a></small>
 </aside>
 <main>
@@ -221,7 +222,47 @@ const Geo = (() => {
     }
     return { pos: P, nrm: N, idx: I, area };
   }
-  return { edt, part, inner, measure, surface, deeper };
+  // The zero set of a signed field f(x, y, z) in mm as a sheet (naive surface nets), on a grid of step h from origin o with
+  // n cells a side, keeping only cells whose center passes keep(x, y, z). For infill walls, drawn at their centerline.
+  function sheet(f, o, n, h, keep) {
+    const [nx, ny, nz] = n, sx = nx + 1, sxy = sx * (ny + 1), v = new Float32Array(sxy * (nz + 1));
+    for (let k = 0; k <= nz; ++k) for (let j = 0; j <= ny; ++j) for (let i = 0; i <= nx; ++i)
+      v[i + sx * j + sxy * k] = f(o[0] + i * h, o[1] + j * h, o[2] + k * h);
+    const id = new Int32Array(nx * ny * nz).fill(-1), pos = [], val = new Float32Array(8);
+    const E = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+    for (let k = 0; k < nz; ++k) for (let j = 0; j < ny; ++j) for (let i = 0; i < nx; ++i) {
+      let pos_ = 0;
+      for (let c = 0; c < 8; ++c) { val[c] = v[(i + (c & 1)) + sx * (j + (c >> 1 & 1)) + sxy * (k + (c >> 2 & 1))]; if (val[c] > 0) ++pos_; }
+      if (pos_ === 0 || pos_ === 8) continue;
+      if (!keep(o[0] + (i + 0.5) * h, o[1] + (j + 0.5) * h, o[2] + (k + 0.5) * h)) continue;
+      let ax = 0, ay = 0, az = 0, m = 0;
+      for (const [a, b] of E) {
+        const va = val[a], vb = val[b];
+        if ((va > 0) === (vb > 0)) continue;
+        const t = va / (va - vb);
+        ax += (a & 1) + t * ((b & 1) - (a & 1)); ay += (a >> 1 & 1) + t * ((b >> 1 & 1) - (a >> 1 & 1)); az += (a >> 2 & 1) + t * ((b >> 2 & 1) - (a >> 2 & 1)); ++m;
+      }
+      id[i + nx * (j + ny * k)] = pos.length / 3;
+      pos.push(o[0] + (i + ax / m) * h, o[1] + (j + ay / m) * h, o[2] + (k + az / m) * h);
+    }
+    const cid = (i, j, k) => i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz ? -1 : id[i + nx * (j + ny * k)];
+    const idx = [], quad = (a, b, c, d) => { if (a >= 0 && b >= 0 && c >= 0 && d >= 0) idx.push(a, b, c, a, c, d); };
+    for (let k = 0; k <= nz; ++k) for (let j = 0; j <= ny; ++j) for (let i = 0; i <= nx; ++i) {
+      const s0 = v[i + sx * j + sxy * k] > 0;
+      if (i < nx && j > 0 && k > 0 && s0 !== (v[i + 1 + sx * j + sxy * k] > 0)) quad(cid(i, j - 1, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i, j - 1, k));
+      if (j < ny && i > 0 && k > 0 && s0 !== (v[i + sx * (j + 1) + sxy * k] > 0)) quad(cid(i - 1, j, k - 1), cid(i, j, k - 1), cid(i, j, k), cid(i - 1, j, k));
+      if (k < nz && i > 0 && j > 0 && s0 !== (v[i + sx * j + sxy * (k + 1)] > 0)) quad(cid(i - 1, j - 1, k), cid(i, j - 1, k), cid(i, j, k), cid(i - 1, j, k));
+    }
+    const P = new Float32Array(pos), N = new Float32Array(pos.length), I = new Uint32Array(idx);
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+      for (const q of [a, b, c]) { N[q] += cx; N[q + 1] += cy; N[q + 2] += cz; }
+    }
+    return { pos: P, nrm: N, idx: I };
+  }
+  return { edt, part, inner, measure, surface, deeper, sheet };
 })();
 
 // ---- Parts, solid where inside(x, y, z) in mm.
@@ -259,7 +300,25 @@ function voxelize(def) {
 const $ = id => document.getElementById(id);
 const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: true });
 const SHELL = 1.2, WALL = 0.45;
-const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193], gap: [246, 222, 186], innerWall: [12, 44, 80] };
+const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193], gap: [246, 222, 186], innerWall: [12, 44, 80], innerFill: [222, 230, 238] };
+// ---- The same patterns in 3D: signed fields whose zero sets are the wall centerlines, and the period that sets the grid step.
+function fields3d(id, d) {
+  if (!(d > 0)) return null;
+  const w = WALL, S = Math.sin, C = Math.cos;
+  const tpms = (K, f) => { const a = K * w / d, k = 2 * Math.PI / a; return { period: a, fs: [(x, y, z) => f(k * x, k * y, k * z)] }; };
+  const planes = (normals, sp) => ({ period: sp, fs: normals.map(n => (x, y, z) => S(Math.PI * (n[0] * x + n[1] * y + n[2] * z) / sp)) });
+  switch (id) {
+    case 'gyroid': return tpms(2.47, (x, y, z) => S(x) * C(y) + S(y) * C(z) + S(z) * C(x));
+    case 'tpmsd': return tpms(3.1, (x, y, z) => C(x) * C(y) * C(z) - S(x) * S(y) * S(z));
+    case 'grid': { const c = Math.SQRT1_2; return planes([[c, c, 0], [c, -c, 0]], 2 * w / d); }
+    case 'cubic': {
+      const r = Math.sqrt(2 / 3), q = 1 / Math.sqrt(3);
+      return planes([0, 1, 2].map(i => [r * C(i * 2 * Math.PI / 3), r * S(i * 2 * Math.PI / 3), q]), 3 * w * r / d);
+    }
+  }
+  return null;
+}
+
 // ---- Infill patterns: a test of whether a point lies within half a line width, horizontally, of a wall centerline of the
 // pattern, as a slicer lays it on each layer. Density d (0..1) is line length × line width ÷ layer area.
 function infill(id, d) {
@@ -300,7 +359,7 @@ function infill(id, d) {
   return null;
 }
 const s = { part: 1, cut: 'y', cutAt: 0.5, cam: null };
-let P = null, zone = null, partMesh = null, zoneMesh = null, section = null, area = 0;
+let P = null, zone = null, partMesh = null, zoneMesh = null, section = null, area = 0, fillMeshes = [];
 
 if (!gl) { $('busy').textContent = 'This viewer needs WebGL 2, which this browser does not offer.'; throw new Error('no WebGL 2'); }
 
@@ -373,8 +432,8 @@ function buildSection() {
       q[b] = (i + 0.5) * res; vq[b] = Math.min(n[b] - 1, Math.floor(q[b] / h));
       const v = (vq[2] * ny + vq[1]) * nx + vq[0], o = (j * tw + i) * 4;
       if (!P.solid[v]) continue;
-      if (zone[v]) { if (fi && fi(q[0], q[1], q[2])) put(o, COLORS.innerWall); }
-      else if (P.depth2[v] >= t) put(o, fo && fo(q[0], q[1], q[2]) ? COLORS.outer : COLORS.gap);
+      if (zone[v]) { if (fi && fi(q[0], q[1], q[2])) put(o, COLORS.innerFill); }
+      else if (P.depth2[v] >= t) { if (fo && fo(q[0], q[1], q[2])) put(o, COLORS.outer); }
       else put(o, COLORS.shell);
     }
   }
@@ -389,6 +448,35 @@ function buildSection() {
   // Keep what lies beyond the cut, seen from the front; a level cut keeps what is below.
   if (a === 2) { plane[a] = 1; section = { origin, du, dv, cut: [...plane, at + 0.01] }; }
   else section = { origin, du, dv, cut: [...plane, -at + 0.01] };
+}
+
+// The infill walls of both zones in 3D, in a slab of the chosen thickness just behind the cut.
+function buildFill() {
+  for (const m of fillMeshes) m.free();
+  fillMeshes = [];
+  if (!section) return;
+  const { nx, ny, nz, h } = P, a = { x: 0, y: 1, z: 2 }[s.cut], at = section.origin[a], slab = val('slab');
+  const lo = [0, 0, 0], hi = [nx * h, ny * h, nz * h];
+  if (a === 2) { lo[2] = Math.max(0, at - slab); hi[2] = at; } else { lo[a] = at; hi[a] = Math.min(hi[a], at + slab); }
+  const t = Geo.deeper(P, SHELL);
+  const vox = (x, y, z) => {
+    const i = Math.floor(x / h), j = Math.floor(y / h), k = Math.floor(z / h);
+    return i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz ? -1 : (k * ny + j) * nx + i;
+  };
+  const zones = [
+    { pat: $('outerPat').value, d: val('outer') / 100, color: COLORS.outer, keep: v => P.solid[v] && !zone[v] && P.depth2[v] >= t },
+    { pat: $('innerPat').value, d: val('inner') / 100, color: COLORS.innerFill, keep: v => zone[v] === 1 },
+  ];
+  for (const zn of zones) {
+    const F = fields3d(zn.pat, zn.d);
+    if (!F) continue;
+    // About eight samples a period, and at most about four million samples per field.
+    const vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+    const g = Math.max(F.period / 8, 0.3, Math.cbrt(vol / 4e6));
+    const n = [0, 1, 2].map(i => Math.max(1, Math.ceil((hi[i] - lo[i]) / g)));
+    const keep = (x, y, z) => { const v = vox(x, y, z); return v >= 0 && zn.keep(v); };
+    for (const f of F.fs) { const m = Geo.sheet(f, lo, n, g, keep); if (m.idx.length) fillMeshes.push(Object.assign(upload(m), { color: zn.color })); }
+  }
 }
 
 const val = id => +$(id).value;
@@ -418,7 +506,7 @@ function recompute(full) {
     area = zm.area;
     if (zoneMesh) zoneMesh.free();
     zoneMesh = upload(zm);
-    buildSection(); stats();
+    buildSection(); buildFill(); stats();
     $('busy').hidden = true; draw();
   }, 30);
 }
@@ -468,6 +556,10 @@ function render() {
     gl.uniform3fv(u.color, COLORS.inner.map(v => v / 255)); gl.uniform1f(u.inside, 0.);
     gl.bindVertexArray(zoneMesh.vao); gl.drawElements(gl.TRIANGLES, zoneMesh.count, gl.UNSIGNED_INT, 0);
   }
+  for (const fm of fillMeshes) {
+    gl.uniform3fv(u.color, fm.color.map(v => v / 255)); gl.uniform1f(u.inside, 0.);
+    gl.bindVertexArray(fm.vao); gl.drawElements(gl.TRIANGLES, fm.count, gl.UNSIGNED_INT, 0);
+  }
   gl.bindVertexArray(null);
   if (section) {
     gl.useProgram(quadProg.p);
@@ -490,15 +582,22 @@ function outputs() {
 }
 for (const id of ['depth', 'radius']) $(id).addEventListener('input', () => { outputs(); recompute(false); });
 let sectionQueued = 0;
-const resection = () => { cancelAnimationFrame(sectionQueued); sectionQueued = requestAnimationFrame(() => { if (P) { buildSection(); draw(); } }); };
+let fillQueued = 0;
+const resection = () => {
+  cancelAnimationFrame(sectionQueued); sectionQueued = requestAnimationFrame(() => { if (P) { buildSection(); draw(); } });
+  clearTimeout(fillQueued); $('busy').hidden = false;
+  fillQueued = setTimeout(() => { if (P) { buildSection(); buildFill(); draw(); } $('busy').hidden = true; }, 250);
+};
 for (const id of ['outer', 'inner']) $(id).addEventListener('input', () => { outputs(); if (P) stats(); resection(); });
 for (const id of ['outerPat', 'innerPat']) $(id).addEventListener('change', resection);
 $('cuts').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   s.cut = b.dataset.cut; [...$('cuts').children].forEach(x => x.setAttribute('aria-pressed', x === b));
-  $('cutAt').disabled = s.cut === 'off'; buildSection(); draw();
+  $('cutAt').disabled = $('slab').disabled = s.cut === 'off'; resection();
 });
 $('cutAt').addEventListener('input', () => { s.cutAt = val('cutAt') / 1000; resection(); });
+$('slab').addEventListener('input', () => { $('slabOut').textContent = val('slab') + ' mm'; resection(); });
+$('slabOut').textContent = val('slab') + ' mm';
 $('views').addEventListener('click', e => { const b = e.target.closest('button'); if (b && P) { s.cam = VIEWS[b.dataset.view](); draw(); } });
 let drag = null;
 canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
