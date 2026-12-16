@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Nested infill viewer</title>
-<meta name="description" content="Interactive 3D view of nested infill for 3D printing: an outer infill zone up to a set depth from every surface, and an inner zone with its own density. Change the depth and the rounding of the membrane between the zones and see the shape and the infill it saves.">
+<meta name="description" content="Interactive 3D view of nested infill for 3D printing: an outer infill zone up to a set depth from every surface, and an inner zone with its own pattern and density, with gyroid, TPMS-D, grid or cubic infill drawn on the cut. Change the depth and the rounding of the membrane between the zones and see the shape and the infill it saves.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#1d2021);--view:light-dark(#e4e8e8,#2a2e30);--ink:light-dark(#15201f,#eef2f1);--soft:light-dark(#546462,#a3b0ae);--line:light-dark(#cfd7d6,#434a4b);--accent:light-dark(#00796b,#3cc2b1);--on:light-dark(#e0f2ef,#12403b)}
@@ -26,6 +26,7 @@ button:hover{border-color:var(--accent)}
 .slider output{color:var(--soft);font-variant-numeric:tabular-nums}
 input{accent-color:var(--accent)}
 input[type=range]{width:100%;height:28px;margin:2px 0 0}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:34px;padding:4px 8px;width:100%;margin-top:4px}
 .key{display:flex;align-items:center;gap:8px;margin-top:6px;color:var(--soft)}
 .key i{width:14px;height:14px;border-radius:3px;flex:none}
 table{border-collapse:collapse;width:100%;margin-top:6px;font-variant-numeric:tabular-nums}
@@ -56,7 +57,9 @@ canvas:active{cursor:grabbing}
 <div class="slider"><label for="radius">Inner infill rounding <output id="radiusOut"></output></label><input type="range" id="radius" min="0" max="40" step="1" value="15"></div>
 
 <h2>Sparse infill</h2>
+<div class="slider"><label for="outerPat">Outer infill pattern</label><select id="outerPat"><option value="gyroid" selected>Gyroid</option><option value="tpmsd">TPMS-D</option><option value="grid">Grid</option><option value="cubic">Cubic</option></select></div>
 <div class="slider"><label for="outer">Outer infill density <output id="outerOut"></output></label><input type="range" id="outer" min="5" max="40" step="1" value="25"></div>
+<div class="slider"><label for="innerPat">Inner infill pattern</label><select id="innerPat"><option value="gyroid">Gyroid</option><option value="tpmsd">TPMS-D</option><option value="grid">Grid</option><option value="cubic" selected>Cubic</option></select></div>
 <div class="slider"><label for="inner">Inner infill density <output id="innerOut"></output></label><input type="range" id="inner" min="0" max="30" step="1" value="7"></div>
 <table aria-label="Sparse infill of the part">
 <tr><td>Outer zone</td><td id="vOuter"></td></tr>
@@ -70,8 +73,9 @@ canvas:active{cursor:grabbing}
 <div class="row" id="cuts" role="group" aria-label="Cut"><button data-cut="y" aria-pressed="true">Front to back</button><button data-cut="x">Side to side</button><button data-cut="z">Level</button><button data-cut="off">Whole</button></div>
 <input type="range" id="cutAt" min="0" max="1000" value="500" aria-label="Position of the cut">
 <div class="key"><i style="background:rgb(138,143,143)"></i>Walls and shells, 1.2 mm</div>
-<div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone</div>
-<div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone, seen through the cut: its membrane in 3D</div>
+<div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone: its infill walls on the cut, on a pale fill</div>
+<div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone: its infill walls on the cut, and its membrane in 3D through the gaps</div>
+<small>The cut shows each zone's infill as printed: every layer's lines, 0.45 mm wide, stacked. Density is line length × line width ÷ layer area. For gyroid and TPMS-D that sets the cell size to 2.47 and 3.1 line widths ÷ density, measured by slicing the surfaces. Zoom in to see thin lines. Lightning and the other patterns are left out.</small>
 <small>Computed in your browser on a grid of about a millimeter, from the distance of every point to the surface, as the slicer computes it on layer outlines. <a href="https://github.com/greglink/OrcaSlicer/tree/nested-infill">Source of the feature</a></small>
 </aside>
 <main>
@@ -254,7 +258,46 @@ function voxelize(def) {
 const $ = id => document.getElementById(id);
 const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: true });
 const SHELL = 1.2, WALL = 0.45;
-const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193] };
+const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193], gap: [246, 222, 186] };
+// ---- Infill patterns: a test of whether a point lies within half a line width, horizontally, of a wall centerline of the
+// pattern, as a slicer lays it on each layer. Density d (0..1) is line length × line width ÷ layer area.
+function infill(id, d) {
+  if (!(d > 0)) return null;
+  const w = WALL, S = Math.sin, C = Math.cos;
+  // A TPMS of cell size K·w/d: in the wall when f changes sign within w/2 either way along the horizontal gradient.
+  const tpms = (K, f, g) => {
+    const k = 2 * Math.PI * d / (K * w), r = k * w / 2;
+    return (x, y, z) => {
+      const X = k * x, Y = k * y, Z = k * z, G = g(X, Y, Z), gh = Math.hypot(G[0], G[1]);
+      if (gh < 1e-9) return false;
+      const ux = r * G[0] / gh, uy = r * G[1] / gh;
+      return (f(X - ux, Y - uy, Z) > 0) !== (f(X + ux, Y + uy, Z) > 0);
+    };
+  };
+  // Families of planes with unit normals n, spacing s along n.
+  const planes = (normals, s) => (x, y, z) => {
+    let m = Infinity;
+    for (const n of normals) {
+      const t = n[0] * x + n[1] * y + n[2] * z, r = t - s * Math.round(t / s);
+      m = Math.min(m, Math.abs(r) / Math.hypot(n[0], n[1]));
+    }
+    return m < w / 2;
+  };
+  switch (id) {
+    case 'gyroid': return tpms(2.47, (x, y, z) => S(x) * C(y) + S(y) * C(z) + S(z) * C(x),
+      (x, y, z) => [C(x) * C(y) - S(z) * S(x), C(y) * C(z) - S(x) * S(y), C(z) * C(x) - S(y) * S(z)]);
+    case 'tpmsd': return tpms(3.1, (x, y, z) => C(x) * C(y) * C(z) - S(x) * S(y) * S(z),
+      (x, y, z) => [-S(x) * C(y) * C(z) - C(x) * S(y) * S(z), -C(x) * S(y) * C(z) - S(x) * C(y) * S(z), -C(x) * C(y) * S(z) - S(x) * S(y) * C(z)]);
+    // Two vertical families at ±45°, each w/s of the area.
+    case 'grid': { const c = Math.SQRT1_2; return planes([[c, c, 0], [c, -c, 0]], 2 * w / d); }
+    // Cubes standing on a corner: three families tilted 35.3° from vertical, each w·√(2/3)/s of a layer.
+    case 'cubic': {
+      const r = Math.sqrt(2 / 3), q = 1 / Math.sqrt(3);
+      return planes([0, 1, 2].map(i => [r * C(i * 2 * Math.PI / 3), r * S(i * 2 * Math.PI / 3), q]), 3 * w * r / d);
+    }
+  }
+  return null;
+}
 const s = { part: 1, cut: 'y', cutAt: 0.5, cam: null };
 let P = null, zone = null, partMesh = null, zoneMesh = null, section = null, area = 0;
 
@@ -315,18 +358,29 @@ function buildSection() {
   const { nx, ny, nz, h } = P, a = { x: 0, y: 1, z: 2 }[s.cut], n = [nx, ny, nz];
   const b = a === 2 ? 0 : (a === 0 ? 1 : 0), c = a === 2 ? 1 : 2;
   const k = Math.min(n[a] - 2, Math.max(1, Math.round(s.cutAt * (n[a] - 2)) + 0.5 | 0));
-  const w = n[b], hh = n[c], px = new Uint8Array(w * hh * 4), t = Geo.deeper(P, SHELL);
-  for (let j = 0; j < hh; ++j) for (let i = 0; i < w; ++i) {
-    const q = [0, 0, 0]; q[a] = k; q[b] = i; q[c] = j;
-    const v = (q[2] * ny + q[1]) * nx + q[0], o = (j * w + i) * 4;
-    if (!P.solid[v] || zone[v]) continue;
-    const col = P.depth2[v] >= t ? COLORS.outer : COLORS.shell;
-    px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
+  const w = n[b], hh = n[c], t = Geo.deeper(P, SHELL);
+  // The cut face at about 0.1 mm a texel, so that 0.45 mm infill lines show; at most 1600 texels a side.
+  const res = Math.max(0.1, Math.max(w, hh) * h / 1600), tw = Math.ceil(w * h / res), th = Math.ceil(hh * h / res);
+  const px = new Uint8Array(tw * th * 4);
+  const fo = infill($('outerPat').value, val('outer') / 100), fi = infill($('innerPat').value, val('inner') / 100);
+  const q = [0, 0, 0], vq = [0, 0, 0];
+  q[a] = (k + 0.5) * h; vq[a] = k;
+  const put = (o, col) => { px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255; };
+  for (let j = 0; j < th; ++j) {
+    q[c] = (j + 0.5) * res; vq[c] = Math.min(n[c] - 1, Math.floor(q[c] / h));
+    for (let i = 0; i < tw; ++i) {
+      q[b] = (i + 0.5) * res; vq[b] = Math.min(n[b] - 1, Math.floor(q[b] / h));
+      const v = (vq[2] * ny + vq[1]) * nx + vq[0], o = (j * tw + i) * 4;
+      if (!P.solid[v]) continue;
+      if (zone[v]) { if (fi && fi(q[0], q[1], q[2])) put(o, COLORS.inner); }
+      else if (P.depth2[v] >= t) put(o, fo && fo(q[0], q[1], q[2]) ? COLORS.outer : COLORS.gap);
+      else put(o, COLORS.shell);
+    }
   }
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, hh, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   const at = (k + 0.5) * h, origin = [0, 0, 0], du = [0, 0, 0], dv = [0, 0, 0];
   origin[a] = at; du[b] = w * h; dv[c] = hh * h;
@@ -434,13 +488,16 @@ function outputs() {
   $('outerOut').textContent = val('outer') + '%'; $('innerOut').textContent = val('inner') + '%';
 }
 for (const id of ['depth', 'radius']) $(id).addEventListener('input', () => { outputs(); recompute(false); });
-for (const id of ['outer', 'inner']) $(id).addEventListener('input', () => { outputs(); if (P) stats(); });
+let sectionQueued = 0;
+const resection = () => { cancelAnimationFrame(sectionQueued); sectionQueued = requestAnimationFrame(() => { if (P) { buildSection(); draw(); } }); };
+for (const id of ['outer', 'inner']) $(id).addEventListener('input', () => { outputs(); if (P) stats(); resection(); });
+for (const id of ['outerPat', 'innerPat']) $(id).addEventListener('change', resection);
 $('cuts').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   s.cut = b.dataset.cut; [...$('cuts').children].forEach(x => x.setAttribute('aria-pressed', x === b));
   $('cutAt').disabled = s.cut === 'off'; buildSection(); draw();
 });
-$('cutAt').addEventListener('input', () => { s.cutAt = val('cutAt') / 1000; buildSection(); draw(); });
+$('cutAt').addEventListener('input', () => { s.cutAt = val('cutAt') / 1000; resection(); });
 $('views').addEventListener('click', e => { const b = e.target.closest('button'); if (b && P) { s.cam = VIEWS[b.dataset.view](); draw(); } });
 let drag = null;
 canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
