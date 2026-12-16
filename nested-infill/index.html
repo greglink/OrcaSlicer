@@ -74,7 +74,8 @@ canvas:active{cursor:grabbing}
 <input type="range" id="cutAt" min="0" max="1000" value="500" aria-label="Position of the cut">
 <div class="key"><i style="background:rgb(138,143,143)"></i>Walls and shells, 1.2 mm</div>
 <div class="key"><i style="background:rgb(232,163,61)"></i>Outer zone: its infill walls on the cut, on a pale fill</div>
-<div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone: its infill walls on the cut, and its membrane in 3D through the gaps</div>
+<div class="key"><i style="background:rgb(12,44,80)"></i>Inner zone: its infill walls on the cut</div>
+<div class="key"><i style="background:rgb(47,127,193)"></i>Inner zone's membrane in 3D, seen through the gaps</div>
 <small>The cut shows each zone's infill as printed: every layer's lines, 0.45 mm wide, stacked. Density is line length × line width ÷ layer area. For gyroid and TPMS-D that sets the cell size to 2.47 and 3.1 line widths ÷ density, measured by slicing the surfaces. Zoom in to see thin lines. Lightning and the other patterns are left out.</small>
 <small>Computed in your browser on a grid of about a millimeter, from the distance of every point to the surface, as the slicer computes it on layer outlines. <a href="https://github.com/greglink/OrcaSlicer/tree/nested-infill">Source of the feature</a></small>
 </aside>
@@ -258,7 +259,7 @@ function voxelize(def) {
 const $ = id => document.getElementById(id);
 const canvas = $('gl'), gl = canvas.getContext('webgl2', { antialias: true });
 const SHELL = 1.2, WALL = 0.45;
-const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193], gap: [246, 222, 186] };
+const COLORS = { shell: [138, 143, 143], outer: [232, 163, 61], inner: [47, 127, 193], gap: [246, 222, 186], innerWall: [12, 44, 80] };
 // ---- Infill patterns: a test of whether a point lies within half a line width, horizontally, of a wall centerline of the
 // pattern, as a slicer lays it on each layer. Density d (0..1) is line length × line width ÷ layer area.
 function infill(id, d) {
@@ -372,7 +373,7 @@ function buildSection() {
       q[b] = (i + 0.5) * res; vq[b] = Math.min(n[b] - 1, Math.floor(q[b] / h));
       const v = (vq[2] * ny + vq[1]) * nx + vq[0], o = (j * tw + i) * 4;
       if (!P.solid[v]) continue;
-      if (zone[v]) { if (fi && fi(q[0], q[1], q[2])) put(o, COLORS.inner); }
+      if (zone[v]) { if (fi && fi(q[0], q[1], q[2])) put(o, COLORS.innerWall); }
       else if (P.depth2[v] >= t) put(o, fo && fo(q[0], q[1], q[2]) ? COLORS.outer : COLORS.gap);
       else put(o, COLORS.shell);
     }
