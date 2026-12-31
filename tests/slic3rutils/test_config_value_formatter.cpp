@@ -1,5 +1,7 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <string>
 
 #include "libslic3r/Config.hpp"
@@ -79,4 +81,19 @@ TEST_CASE("A setting's label outside ASCII reads as written", "[ConfigValueForma
     config.set_key_value(key, new ConfigOptionFloatsOrPercentsNullable{ FloatOrPercent(60., false) });
 
     CHECK(get_full_label(key + "#0", config).utf8_string() == label);
+}
+
+// The lists of patterns leave some out, so that the place of one in its list is not its value.
+TEST_CASE("Every infill pattern reads as its label", "[ConfigValueFormatter]")
+{
+    for (const std::string key : { "sparse_infill_pattern", "nested_infill_pattern" }) {
+        const ConfigOptionDef* def = print_config_def.get(key);
+        REQUIRE(def->enum_values.size() == def->enum_labels.size());
+        for (size_t i = 0; i < def->enum_values.size(); ++i) {
+            CAPTURE(key, def->enum_values[i]);
+            DynamicPrintConfig config;
+            config.set_deserialize_strict(key, def->enum_values[i]);
+            CHECK(get_string_value(key, config).utf8_string() == def->enum_labels[i]);
+        }
+    }
 }

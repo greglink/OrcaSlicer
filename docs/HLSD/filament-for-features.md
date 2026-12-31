@@ -13,7 +13,7 @@ keys live in three config classes, according to the scope of the feature:
 
 | Key | Config | Mixed slots |
 | --- | --- | --- |
-| `outer_wall_filament_id`, `inner_wall_filament_id`, `sparse_infill_filament_id`, `internal_solid_filament_id`, `top_surface_filament_id`, `bottom_surface_filament_id` | `PrintRegionConfig` | allowed |
+| `outer_wall_filament_id`, `inner_wall_filament_id`, `sparse_infill_filament_id`, `internal_solid_filament_id`, `top_surface_filament_id`, `bottom_surface_filament_id`, `nested_infill_filament_id` | `PrintRegionConfig` | allowed |
 | `brim_filament_id`, `support_filament`, `support_interface_filament` | `PrintObjectConfig` | physical only |
 | `wipe_tower_filament` | `PrintConfig` | physical only |
 
@@ -36,6 +36,14 @@ that carries one applies to the features nobody set explicitly. What is still
 unset becomes filament 1. A painted region then sets all six keys to the painted
 filament (`PrintApply.cpp`). From there on every `PrintRegion` names a concrete
 filament for every feature.
+
+The core is printed by a region of its own, derived from the region around it
+once that is resolved (`core_region_config()`). Default means that the core
+prints with the filaments of the region around it, painted ones included. An explicit
+`nested_infill_filament_id` becomes the inner wall, sparse infill and internal solid
+filament of the core's region, whatever is painted around it. These print the walls of
+the core, its infill, and the solid layers at its floor and its ceiling. See
+[nested-infill.md](nested-infill.md).
 
 Object and print keys keep 0 into the engine, and each gives it its own meaning:
 

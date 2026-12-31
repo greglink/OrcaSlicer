@@ -210,6 +210,10 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
     // where either region has it on with some infill. Filament ids are one-based, while get_extruder_id() takes a
     // zero-based one. Two regions that share walls with a third need not share them with each other, so
     // make_perimeters() puts a region in one group only, of regions that can each share walls with it.
+    // The inner walls of the object never run through its core, which prints walls of its own with its own filament.
+    const auto object_wall_filament = [](const PrintRegion &region) {
+        return region.is_core() ? region.core_parent_wall_filament() : region.config().inner_wall_filament_id.value;
+    };
     const auto same_overhang_speedup_at = [&](int filament_id) {
         const size_t nozzle = print.get_extruder_id(std::max(filament_id, 1) - 1);
         return (!config.enable_overhang_speed.get_at(nozzle) && !other_config.enable_overhang_speed.get_at(nozzle)) ||
@@ -222,10 +226,10 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
     const bool inner_walls = config.wall_loops.value > 1 ||
         (config.wall_loops.value == 1 && (extra_wall(config) || extra_wall(other_config)));
     const bool same_overhang_speedup = same_overhang_speedup_at(config.outer_wall_filament_id.value) &&
-        (!inner_walls || same_overhang_speedup_at(config.inner_wall_filament_id.value));
+        (!inner_walls || same_overhang_speedup_at(object_wall_filament(a)));
 
         return config.outer_wall_filament_id       == other_config.outer_wall_filament_id
-		&& config.inner_wall_filament_id       == other_config.inner_wall_filament_id
+		&& object_wall_filament(a)             == object_wall_filament(b)
 		&& config.wall_loops                  == other_config.wall_loops
 		&& config.wall_sequence               == other_config.wall_sequence
 		&& config.is_infill_first             == other_config.is_infill_first
@@ -553,7 +557,8 @@ void Layer::make_perimeters()
 	                for (LayerRegion *layerm : layerms) {
 	                    for (const Surface &surface : layerm->slices.surfaces)
 	                        slices[surface.extra_perimeters].emplace_back(surface);
-	                    if (layerm->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
+	                    // The walls belong to the regions around the core, never to the core.
+	                    if (! layerm->region().is_core() && layerm->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
 	                    	layerm_config = layerm;
 	                }
 	                for (const ExPolygon &expoly : clipped)
