@@ -373,6 +373,7 @@ static void add_config_substitutions(const ConfigSubstitutions& conf_substitutio
 							 def->opt_key == "support_interface_pattern" ||
 							 def->opt_key == "ironing_pattern" ||
 							 def->opt_key == "support_ironing_pattern" ||
+							 def->opt_key == "nested_infill_pattern" ||
 							 def->opt_key == "sparse_infill_pattern";
 
 			// Each infill doesn't use all list of infill declared in PrintConfig.hpp.

@@ -1691,6 +1691,15 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent,              adaptive_infill_interior_density))
     ((ConfigOptionEnum<AdaptiveInfillGradient>, adaptive_infill_gradient))
     ((ConfigOptionBool,                 gyroid_optimized))
+    // Nested infill
+    ((ConfigOptionBool,                 nested_infill))
+    ((ConfigOptionFloat,                nested_infill_depth))
+    ((ConfigOptionFloat,                nested_infill_rounding))
+    ((ConfigOptionInt,                  nested_infill_wall_loops))
+    ((ConfigOptionInt,                  nested_infill_solid_layers))
+    ((ConfigOptionPercent,              nested_infill_density))
+    ((ConfigOptionEnum<InfillPattern>,  nested_infill_pattern))
+    ((ConfigOptionInt,                  nested_infill_filament_id))
     // Ironing options
     ((ConfigOptionEnum<IroningType>, ironing_type))
     ((ConfigOptionEnum<InfillPattern>, ironing_pattern))

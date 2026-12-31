@@ -3,9 +3,11 @@
 
 #include "libslic3r/ExPolygon.hpp"
 #include "FillBase.hpp"
+#include <cstddef>
 #include <memory>
 #include <functional>
 #include <utility>
+#include <vector>
 #include "libslic3r/Polyline.hpp"
 
 namespace Slic3r { class Point; }
@@ -13,6 +15,7 @@ namespace Slic3r { class Point; }
 namespace Slic3r {
 
 class PrintObject;
+class PrintRegion;
 
 namespace FillLightning {
 
@@ -21,7 +24,21 @@ class Generator;
 struct GeneratorDeleter { void operator()(Generator *p); };
 using  GeneratorPtr = std::unique_ptr<Generator, GeneratorDeleter>;
 
-GeneratorPtr build_generator(const PrintObject &print_object, const std::function<void()> &throw_on_cancel_callback);
+// With `core`, the generator fills the core printed by that region. Otherwise it fills the object except for its cores.
+GeneratorPtr build_generator(const PrintObject &print_object, const std::function<void()> &throw_on_cancel_callback, const PrintRegion *core = nullptr);
+
+// Orca: The generators of an object, as the trees in a core have to end at its walls.
+struct RegionGenerators
+{
+    GeneratorPtr              object;
+    // By region, empty for a region that is no core with lightning infill.
+    std::vector<GeneratorPtr> cores;
+
+    Generator *region(size_t region_id) const
+    {
+        return region_id < cores.size() && cores[region_id] ? cores[region_id].get() : object.get();
+    }
+};
 
 class Filler : public Slic3r::Fill
 {

@@ -4951,6 +4951,81 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Octagram Spiral"));
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipCrossHatch));
 
+    const ConfigOptionDef *def_sparse_infill_pattern = def;
+
+    def = this->add("nested_infill", coBool);
+    def->label = L("Nested infill");
+    def->category = L("Strength");
+    def->tooltip = L("Prints a second, usually sparser infill deep inside the part, to save filament and time on large parts. "
+                     "The core, everything deeper than the nested infill depth from every surface, gets its own walls, solid layers, "
+                     "infill and filament, set below. The rest of the part keeps the sparse infill density and pattern of the Infill settings.\n"
+                     "In an object made of several parts, the core also keeps the depth from where a part with nested infill meets one without it.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("nested_infill_depth", coFloat);
+    def->label = L("Nested infill depth");
+    def->category = L("Strength");
+    def->tooltip = L("Distance from every surface of the part, including its top, its bottom and its holes, to the core of nested infill. "
+                     "The core never reaches into the walls or the top and bottom shells, whatever the depth.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(10));
+
+    def = this->add("nested_infill_rounding", coFloat);
+    def->label = L("Nested infill rounding");
+    def->category = L("Strength");
+    def->tooltip = L("Rounds the edges and corners of the core of nested infill with this radius, so that its walls curve "
+                     "instead of folding at the corners of the part. 0 keeps the core at the same depth everywhere. "
+                     "A part needs to be thicker than twice the depth and the rounding together to have a core.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("nested_infill_wall_loops", coInt);
+    def->label = L("Nested infill walls");
+    def->category = L("Strength");
+    def->tooltip = L("Number of walls around the core of nested infill. The infill on both sides joins these walls.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("nested_infill_solid_layers", coInt);
+    def->label = L("Nested infill solid layers");
+    def->category = L("Strength");
+    def->tooltip = L("Number of solid layers that close the core of nested infill off at its floor and at its ceiling. "
+                     "They are part of the core and print with its filament.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(2));
+
+    def = this->add("nested_infill_density", coPercent);
+    def->label = L("Nested infill density");
+    def->category = L("Strength");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Density of the sparse infill of the core of nested infill. The solid layers at its ceiling rest on this infill. "
+                     "0% leaves the core empty, and its ceiling then has to bridge the whole core.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(7));
+
+    def = this->add("nested_infill_pattern", coEnum);
+    def->label = L("Nested infill pattern");
+    def->category = L("Strength");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Line pattern of the sparse infill of the core of nested infill. It has no effect while the nested infill density is 0%.");
+    def->enum_keys_map = def_sparse_infill_pattern->enum_keys_map;
+    def->enum_values   = def_sparse_infill_pattern->enum_values;
+    def->enum_labels   = def_sparse_infill_pattern->enum_labels;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipGyroid));
+
     def = this->add("sparse_infill_smooth_factor", coPercent);
     def->label = L("Sparse infill smooth factor");
     def->category = L("Strength");
@@ -6113,6 +6188,15 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Infill");
     def->category = L("Extruders");
     def->tooltip = L("Filament to print internal sparse infill.\n\"Default\" uses the active object/part filament.");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("nested_infill_filament_id", coInt);
+    def->gui_type = ConfigOptionDef::GUIType::i_enum_open;
+    def->label = L("Nested infill");
+    def->category = L("Extruders");
+    def->tooltip = L("Filament to print the walls, the solid layers and the infill of the core of nested infill.\n\"Default\" uses the same filaments as the infill and walls around it.");
     def->min = 0;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(0));

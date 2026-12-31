@@ -3689,6 +3689,15 @@ void TabPrint::build()
         optgroup->append_single_option_line("separated_infills", "strength_settings_infill#separated-infills");
         optgroup->append_single_option_line("infill_wall_overlap", "strength_settings_infill#infill-wall-overlap");
 
+        optgroup = page->new_optgroup(L("Nested infill"), L"param_infill");
+        optgroup->append_single_option_line("nested_infill", "strength_settings_nested_infill");
+        optgroup->append_single_option_line("nested_infill_depth", "strength_settings_nested_infill#nested-infill-depth");
+        optgroup->append_single_option_line("nested_infill_rounding", "strength_settings_nested_infill#nested-infill-rounding");
+        optgroup->append_single_option_line("nested_infill_wall_loops", "strength_settings_nested_infill#nested-infill-walls");
+        optgroup->append_single_option_line("nested_infill_solid_layers", "strength_settings_nested_infill#nested-infill-solid-layers");
+        optgroup->append_single_option_line("nested_infill_density", "strength_settings_nested_infill#nested-infill-density");
+        optgroup->append_single_option_line("nested_infill_pattern", "strength_settings_nested_infill#nested-infill-pattern");
+
         optgroup = page->new_optgroup(L("Advanced"), L"param_advanced");
         optgroup->append_single_option_line("align_infill_direction_to_model", "strength_settings_advanced#align-directions-to-model");
         optgroup->append_single_option_line("extra_solid_infills", "strength_settings_infill#extra-solid-infill");
@@ -3883,6 +3892,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("outer_wall_filament_id", "multimaterial_settings_filament_for_features#outer-walls");
         optgroup->append_single_option_line("inner_wall_filament_id", "multimaterial_settings_filament_for_features#inner-walls");
         optgroup->append_single_option_line("sparse_infill_filament_id", "multimaterial_settings_filament_for_features#sparse-infill");
+        optgroup->append_single_option_line("nested_infill_filament_id", "multimaterial_settings_filament_for_features#nested-infill");
         optgroup->append_single_option_line("internal_solid_filament_id", "multimaterial_settings_filament_for_features#internal-solid-infill");
         optgroup->append_single_option_line("top_surface_filament_id", "multimaterial_settings_filament_for_features#top-surface");
         optgroup->append_single_option_line("bottom_surface_filament_id", "multimaterial_settings_filament_for_features#bottom-surface");
